@@ -37,10 +37,12 @@
       {%- set wake_ready=decision.cmd=='w' and (av=='off' or s=='Unavailable') -%}
       {%- set start_ready=decision.cmd=='s' and s=='Preparing' and av=='on' and
             as_timestamp(now())-as_timestamp(states[w.status].last_changed,0)>=1 -%}
-      {%- if not other_safe or not (wake_ready or start_ready) -%}
+      {%- if not (wake_ready or start_ready) -%}
         {{ false }}
       {%- elif decision.kind=='manual' -%}
-        {{ decision.req==decision.target and other_off }}
+        {{ decision.req==decision.target }}
+      {%- elif not other_safe -%}
+        {{ false }}
       {%- elif not is_state(bmw_tracker,'home') -%}
         {{ false }}
       {%- elif decision.kind=='replug' -%}

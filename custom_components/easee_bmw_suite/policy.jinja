@@ -17,7 +17,7 @@
     wake='', wake_kind='', start='', kind='', off=[], force_cancel=false,
     commands={'oben': [p[12],p[13]|int(0)] if valid else ['-',0],
           'unten': [p[14],p[15]|int(0)] if valid else ['-',0]},
-    previous_commands={}, confirmed_commands=[], needs_fence=[],
+    previous_commands={}, confirmed_commands=[], needs_fence=[], retry_off=[],
     manual_target=p[16] if ok else 'none', manual_pressed_ms=p[17]|int(0) if ok else 0,
     auth_cutoff=p[18]|int(0) if ok else ((as_timestamp(now())*1000)|int(0) if valid or source=='reset' else 0),
     consumed_buttons=[p[19]|int(0),p[20]|int(0),p[21]|int(0),p[22]|int(0)] if valid else [0,0,0,0],
@@ -59,6 +59,9 @@
       {%- set n.commands = dict(n.commands, **{k:['q',now_ms]}) -%}{%- set n.confirmed_commands = n.confirmed_commands+[k~':f'] -%}
     {%- elif c in ['w','s'] and now_ms-at >= ocpp_confirmation_timeout_seconds*1000 and nonactive and ctl == 'off' and av in known_switch_states -%}
       {%- set n.needs_fence = n.needs_fence+[k] -%}
+    {%- elif c in ['d','f'] and now_ms-at >= ocpp_confirmation_timeout_seconds*1000 and not closed and nonactive and ctl == 'off' and av in known_switch_states -%}
+      {# Nur idempotentes AUS erneut senden; ein Timeout ist nie eine Bestätigung. #}
+      {%- set n.retry_off = n.retry_off+[[k,c]] -%}
     {%- endif -%}
   {%- endif -%}
 {%- endfor -%} {# B. Taster aus LIVE-Zuständen lesen: auch bei verspätetem/verworfenen Trigger.
@@ -82,12 +85,18 @@
       {%- if ev.box not in n.stop_requests -%}{%- set n.stop_requests=n.stop_requests+[ev.box] -%}{%- endif -%}
       {%- if ev.box=='oben' -%}{%- set n.blocked_oben=true -%}{%- else -%}{%- set n.blocked_unten=true -%}{%- endif -%}
     {%- endfor -%}
-    {%- set n.manual_target='none' -%}{%- set n.manual_pressed_ms=0 -%}
+    {%- if n.manual_target in n.stop_requests -%}
+      {%- set n.manual_target='none' -%}{%- set n.manual_pressed_ms=0 -%}
+    {%- endif -%}
     {%- set n.auth_cutoff=now_ms -%}{%- set n.manual_result='stopping' -%}{%- set n.manual_result_box=newpress.stop[-1].box -%}
     {%- set n.bmw_event=0 -%}{%- set n.pilot_oben_event=0 -%}{%- set n.pilot_unten_event=0 -%}
-    {%- if n.selected_box in n.stop_requests or n.phase in ['m','t'] -%}{%- set n.selected_box='none' -%}{%- set n.phase='i' -%}{%- set n.force_cancel=true -%}{%- endif -%}
-  {%- elif newpress.start|length > 0 -%}
-    {%- set ev=newpress.start[-1] -%}
+    {%- if n.selected_box in n.stop_requests -%}{%- set n.selected_box='none' -%}{%- set n.phase='i' -%}{%- set n.force_cancel=true -%}{%- endif -%}
+  {%- endif -%}
+  {# Ein Stop unterbindet einen gleichzeitig gedrückten Start derselben Box;
+     ein Stop der anderen Box blockiert die manuelle Freigabe nicht. #}
+  {%- set starts=newpress.start|rejectattr('box','in',newpress.stop|map(attribute='box')|list)|list -%}
+  {%- if starts|length > 0 -%}
+    {%- set ev=starts[-1] -%}
     {%- set n.manual_target=ev.box -%}{%- set n.manual_pressed_ms=ev.stamp -%}
     {%- set n.auth_cutoff=now_ms -%}{%- set n.bmw_event=0 -%}{%- set n.pilot_oben_event=0 -%}{%- set n.pilot_unten_event=0 -%}
     {%- set n.manual_result='queued' -%}{%- set n.manual_result_box=ev.box -%}
@@ -144,17 +153,25 @@
 {%- endif -%} {%- if lo not in connected_pilot or not (0 <= ts-n.pilot_unten_event <= initial_match_seconds) -%}
   {%- set n.pilot_unten_event = 0 -%}
 {%- endif -%}
-{# 1a. Manuelle Anforderung bleibt gespeichert, auch wenn ein alter
-      OCPP-Befehl läuft. Kein RemoteStart, solange eine Sperre offen ist. #}
-{%- set busy_cmd = n.commands.oben[0]!='-' or n.commands.unten[0]!='-' -%} {%- if n.manual_target in wallboxes -%}
+{# 1a. Authentifizierte manuelle Freigabe: unabhängig von BMW, Cloud,
+      der anderen Wallbox und deren Befehlssperren. Nur lokale OCPP-
+      Voraussetzungen der gewählten Box und eigene Transaktionssperren. #}
+{%- if n.manual_target in wallboxes -%}
   {%- set k=n.manual_target -%}{%- set w=wallboxes[k] -%}
   {%- set other='unten' if k=='oben' else 'oben' -%}{%- set o=wallboxes[other] -%}
   {%- set deadline=(n.manual_pressed_ms//1000)+manual_request_timeout_seconds -%}
   {%- set active=states(w.status) in active_statuses or is_state(w.control,'on') -%}
   {%- set locals_ok=states(w.status) in nonactive_statuses and
-               states(w.availability) in known_switch_states and is_state(w.control,'off') and
-               states(o.status) in nonactive_statuses+fault_statuses and
-               states(o.availability) in known_switch_states and is_state(o.control,'off') -%}
+               states(w.availability) in known_switch_states and is_state(w.control,'off') -%}
+  {# Auch bei Rückkehr der Zielbox innerhalb des gültigen manuellen Fensters
+     darf ein älterer einfacher AUS-Befehl der neuen Anforderung nicht im Weg stehen. #}
+  {%- set stop_index=2 if k=='oben' else 3 -%}
+  {%- if ts<=deadline and locals_ok and n.commands[k][0] in ['-','d']
+        and n.manual_pressed_ms>n.commands[k][1] and n.manual_pressed_ms>n.consumed_buttons[stop_index] -%}
+    {%- set n.commands=dict(n.commands, **{k:['-',0]}) -%}
+    {%- set n.retry_off=n.retry_off|rejectattr('0','eq',k)|list -%}
+    {%- set n.stop_requests=n.stop_requests|reject('eq',k)|list -%}
+  {%- endif -%}
   {%- if active and not k in n.stop_requests and states(w.status) in active_statuses and is_state(w.control,'on') and (ts<=deadline or (n.selected_box==k and n.phase=='t')) -%}
     {%- if n.selected_box==k and n.phase=='t' and states(w.status) in active_statuses and is_state(w.control,'on') -%}
       {%- set n.phase='j' -%}{%- set n.phase_deadline=0 -%}{%- set n.replug_deadline=0 -%}
@@ -168,8 +185,8 @@
     {%- set n.manual_result='timeout' -%}{%- set n.notice=n.manual_result -%}{%- set n.notice_box=k -%}
     {%- set n.manual_target='none' -%}{%- set n.manual_pressed_ms=0 -%}
     {%- if n.phase in ['m','t'] -%}{%- set n.selected_box='none' -%}{%- set n.phase='i' -%}{%- set n.force_cancel=true -%}{%- endif -%}
-  {%- elif busy_cmd or n.stop_requests|length>0 or not locals_ok -%}
-    {%- set n.manual_result='waiting_ocpp' if busy_cmd else 'waiting_other' -%}
+  {%- elif n.commands[k][0]!='-' or k in n.stop_requests or not locals_ok -%}
+    {%- set n.manual_result='waiting_ocpp' -%}
   {%- else -%}
     {%- if n.selected_box!=k or n.phase not in ['m','t'] or n.phase=='t' -%}
       {%- set n.selected_box=k -%}{%- set n.phase='m' -%}{%- set n.last_attempt=0 -%}
@@ -180,6 +197,7 @@
     {%- set n.manual_result='waiting_plug' -%}
   {%- endif -%}
 {%- endif -%}
+{%- set busy_cmd = n.commands.oben[0]!='-' or n.commands.unten[0]!='-' -%}
 {# 1b. Externes Ausschalten hat Vorrang vor Replug und Wake-Retry.
       Nur bei bestehender eigener Bindung auswerten: Im Ruhezustand
       sind AUS-Flanken von unserer Deaktivierung normal. Während w ist
@@ -230,12 +248,8 @@
       {%- set n.manual_target='none' -%}{%- set n.manual_pressed_ms=0 -%}
     {%- endif -%}
     {%- set n.selected_box='none' -%}{%- set n.phase='i' -%}{%- set n.force_cancel=true -%}
-  {%- elif n.phase=='m' and not busy_cmd and n.stop_requests|length==0 -%}
-    {%- set other_safe=states(o.status) in nonactive_statuses+fault_statuses and
-                        is_state(o.control,'off') and states(o.availability) in known_switch_states and
-                        (is_state(o.status,'Unavailable') and is_state(o.availability,'off')) -%}
-    {%- if not other_safe -%}{%- set n.manual_result='waiting_other_off' -%}
-    {%- elif s=='Preparing' and av=='on' and ctl=='off' and as_timestamp(now())-as_timestamp(states[w.status].last_changed,0)>=1 -%}
+  {%- elif n.phase=='m' and n.commands[n.selected_box][0]=='-' and n.selected_box not in n.stop_requests -%}
+    {%- if s=='Preparing' and av=='on' and ctl=='off' and as_timestamp(now())-as_timestamp(states[w.status].last_changed,0)>=1 -%}
       {%- set n.start=n.selected_box -%}{%- set n.kind='manual' -%}
     {%- elif s in nonactive_statuses and ctl=='off' and av in known_switch_states and
                (av=='off' or s=='Unavailable') and (n.last_attempt==0 or ts-n.last_attempt>=10) -%}
@@ -397,7 +411,7 @@
   {%- set s = states(w.status) -%}
   {%- set av = states(w.availability) -%}
   {%- set last = n.last_off_oben if k == 'oben' else n.last_off_unten -%}
-  {%- if k != n.selected_box and av in known_switch_states and
+  {%- if k != n.selected_box and k != n.manual_target and n.commands[k][0]=='-' and av in known_switch_states and
          s in nonactive_statuses and
          is_state(w.control,'off') and
          (av == 'on' or s != 'Unavailable') and
@@ -406,8 +420,8 @@
 
   {%- endif -%}
 {%- endfor -%} {# C. Einheitlicher Dispatcher: höchstens EIN OCPP-Befehl pro Lauf.
-      Stop > unklaren Befehl durch AUS absichern > Abschalten der anderen Box > Start/Wake.
-      Bei ausstehendem AUS keine blinde Wiederholung, auch nicht nach Timeout. #}
+      Stop > manuelle Freigabe > AUS-Wiederherstellung > automatische Freigabe.
+      Nach Timeout nur negative Befehle mit lokalen, konsistenten Zuständen wiederholen. #}
 {%- for k in n.stop_requests|list -%}
   {%- set w=wallboxes[k] -%}{%- set c=n.commands[k][0] -%}
   {%- set s=states(w.status) -%}{%- set av=states(w.availability) -%}{%- set ctl=states(w.control) -%}
@@ -415,25 +429,40 @@
   {%- if closed and c=='-' -%}
     {%- set n.stop_requests=n.stop_requests|reject('eq',k)|list -%}
     {%- if n.manual_result_box==k and n.manual_result=='stopping' -%}{%- set n.manual_result='stopped' -%}{%- endif -%}
-  {%- elif n.cmd=='-' and (s in active_statuses or ctl=='on') and ctl in known_switch_states and c not in ['x','y'] -%}
-    {%- set n.cmd='y' if c in ['d','f'] else 'x' -%}{%- set n.target=k -%}
+  {%- elif n.cmd=='-' and (s in active_statuses or ctl=='on') and ctl in known_switch_states and (c not in ['x','y'] or now_ms-n.commands[k][1]>=ocpp_confirmation_timeout_seconds*1000) -%}
+    {%- set n.cmd=c if c in ['x','y'] else ('y' if c in ['d','f'] else 'x') -%}{%- set n.target=k -%}
   {%- elif n.cmd=='-' and s in nonactive_statuses and ctl=='off' and av in known_switch_states and c in ['-','w','s'] -%}
     {%- set n.cmd='f' if c in ['w','s'] else 'd' -%}{%- set n.target=k -%}
   {%- endif -%}
-{%- endfor -%} {%- if n.cmd=='-' and n.needs_fence|length>0 -%}
+{%- endfor -%}
+{# Ein manueller Start wird vor AUS-Wiederholungen/Automatik der anderen
+   Wallbox gesendet. Ein expliziter Stop behält Vorrang. #}
+{%- if n.cmd=='-' and n.start in wallboxes and n.kind=='manual' and n.commands[n.start][0]=='-' and n.start not in n.stop_requests -%}
+  {%- set n.cmd='s' -%}{%- set n.target=n.start -%}{%- set n.dispatch_kind='manual' -%}
+{%- elif n.cmd=='-' and n.wake in wallboxes and n.wake_kind=='manual' and n.commands[n.wake][0]=='-' and n.wake not in n.stop_requests -%}
+  {%- set n.cmd='w' -%}{%- set n.target=n.wake -%}{%- set n.dispatch_kind='manual' -%}
+{%- endif -%}
+{%- if n.cmd=='-' and n.needs_fence|length>0 -%}
   {%- set n.cmd='f' -%}{%- set n.target=n.needs_fence[0] -%}
   {%- if n.selected_box==n.target and n.phase not in ['m','t','j','a'] -%}
     {%- set n.phase='i' -%}{%- set n.selected_box='none' -%}{%- set n.auth_cutoff=now_ms -%}{%- set n.bmw_event=0 -%}{%- set n.pilot_oben_event=0 -%}{%- set n.pilot_unten_event=0 -%}{%- set n.phase_deadline=0 -%}{%- set n.replug_deadline=0 -%}{%- set n.last_attempt=0 -%}
   {%- endif -%}
-{%- endif -%} {%- if n.cmd=='-' and n.stop_requests|length==0 and not busy_cmd -%}
-  {%- if n.off|length>0 -%}
-    {%- set n.cmd='d' -%}{%- set n.target=n.off[0] -%}
-  {%- elif n.start in wallboxes and (n.kind=='manual' or n.manual_target=='none') -%}
+{%- endif -%}
+{%- if n.cmd=='-' and n.retry_off|length>0 -%}
+  {%- set n.target=n.retry_off[0][0] -%}{%- set n.cmd=n.retry_off[0][1] -%}
+{%- endif -%}
+{# Eine ausstehende AUS-Bestätigung darf das Abschalten der anderen Box nicht verhindern.
+   Automatische positive Befehle bleiben weiterhin global gesperrt. #}
+{%- if n.cmd=='-' and n.off|length>0 and n.commands.oben[0] not in ['w','s'] and n.commands.unten[0] not in ['w','s'] -%}
+  {%- set n.cmd='d' -%}{%- set n.target=n.off[0] -%}
+{%- endif -%}
+{%- if n.cmd=='-' and n.stop_requests|length==0 and not busy_cmd -%}
+  {%- if n.start in wallboxes and (n.kind=='manual' or n.manual_target=='none') -%}
     {%- set n.cmd='s' -%}{%- set n.target=n.start -%}{%- set n.dispatch_kind=n.kind -%}
   {%- elif n.wake in wallboxes and (n.wake_kind=='manual' or n.manual_target=='none') -%}
     {%- set n.cmd='w' -%}{%- set n.target=n.wake -%}{%- set n.dispatch_kind=n.wake_kind -%}
   {%- endif -%}
-{%- endif -%} {%- if n.wake in wallboxes and n.cmd!='w' and n.phase in ['w','m'] -%}{%- set n.last_attempt=n.prior_retry -%}{%- endif -%} {%- if n.manual_target in wallboxes and (n.cmd=='f' or busy_cmd) and n.manual_result not in ['started','already'] -%}
+{%- endif -%} {%- if n.wake in wallboxes and n.cmd!='w' and n.phase in ['w','m'] -%}{%- set n.last_attempt=n.prior_retry -%}{%- endif -%} {%- if n.manual_target in wallboxes and ((n.cmd=='f' and n.target==n.manual_target) or n.commands[n.manual_target][0]!='-') and n.manual_result not in ['started','already'] -%}
   {%- set n.manual_result='waiting_ocpp' -%}
 {%- endif -%} {%- set bits=(n.blocked_oben|int(0))+2*(n.blocked_unten|int(0)) -%} {%- set sb=('oben' in n.stop_requests)|int(0)+2*(('unten' in n.stop_requests)|int(0)) -%} {%- set core=['v46',n.bmw_event,n.pilot_oben_event,n.pilot_unten_event,n.selected_box,n.phase,n.phase_deadline,n.replug_deadline,n.last_attempt,n.last_off_oben,n.last_off_unten,bits] -%} {%- set extra=[n.commands.oben[0],n.commands.oben[1],n.commands.unten[0],n.commands.unten[1],n.manual_target,n.manual_pressed_ms,n.auth_cutoff]+n.consumed_buttons+[sb,n.manual_result,n.manual_result_box] -%} {%- set commit=namespace(core=core,extra=extra) -%} {%- set snap=namespace(ids=[],times=[]) -%} {%- if n.cmd!='-' and n.target in wallboxes -%}
   {%- set w=wallboxes[n.target] -%}

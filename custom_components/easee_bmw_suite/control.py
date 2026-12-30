@@ -9,6 +9,7 @@ from .settings import BOXES
 
 _LOGGER=logging.getLogger(__name__)
 MAX_EVENTS=512
+OCPP_RPC_TIMEOUT_SECONDS=10
 
 def source_map(cfg):
     ids={cfg["bmw_cable"]:"bmw",cfg["bmw_tracker"]:"location"}
@@ -99,7 +100,12 @@ class Controller:
                             # NO await between last guard and entering the service coroutine.
                             if not self.stopped and not self.fault and self.can_send() and self.policy.guard(self.snapshot(),self.memory,d,commit,self.clock(),"send"):
                                 self.commands+=1
-                                try:await self.send(d["target"],d["cmd"])
+                                try:
+                                    # Do not let an unreachable charger monopolize
+                                    # the serialized worker. A timeout is uncertain:
+                                    # the durable command remains until reconciled.
+                                    async with asyncio.timeout(OCPP_RPC_TIMEOUT_SECONDS):
+                                        await self.send(d["target"],d["cmd"])
                                 except Exception:
                                     # A failed RPC is not proof it did not arrive. Keep write-ahead.
                                     _LOGGER.exception("OCPP command failed/uncertain; retaining interlock")
@@ -135,6 +141,7 @@ class Controller:
         if p["manual_target"]!="none":at(p["manual_pressed_ms"]//1000+cfg["manual_request_timeout_seconds"]+1)
         if phase=="g":at(p["replug_deadline"]+1)
         busy=any(p["command_"+b]!="-" for b in BOXES)
+        positive_pending=any(p["command_"+b] in ("w","s") for b in BOXES)
         for b,w in cfg["wallboxes"].items():
             c=p["command_"+b];sent=p["command_at_"+b]/1000
             status=s(w["status"]);av=s(w["availability"]);ctl=s(w["control"])
@@ -143,12 +150,21 @@ class Controller:
             if c in ("w","s"):
                 if now<sent+cfg["ocpp_confirmation_timeout_seconds"]:at(sent+cfg["ocpp_confirmation_timeout_seconds"])
                 elif local_ok:due.append(now+5)
+            # An outstanding negative command is never cleared by elapsed time.
+            # Only retry while the target reports a state in which that action
+            # is valid. Disconnected/unknown state: wait for a state event.
+            stop_requested=bool(p["stop_bits"] & (1 if b=="oben" else 2))
+            if ((c in ("d","f") and local_ok and not is_closed) or
+                (c in ("x","y") and stop_requested and ctl in cfg["known_switch_states"] and
+                 (status in cfg["active_statuses"] or ctl=="on"))):
+                retry=sent+cfg["ocpp_confirmation_timeout_seconds"]
+                due.append(retry if retry>now else now+5)
             if c=="q" and is_closed:due.append(max(now+0.05,sent+5))
             if c=="q" and not is_closed and local_ok:due.append(now+5)
             if c=="-" and p["stop_bits"] & (1 if b=="oben" else 2) and (local_ok or ctl=="on"):due.append(now+5)
-            if not busy and b!=p["selected_box"] and local_ok and not is_closed:
+            if not positive_pending and c=="-" and b not in (p["selected_box"],p["manual_target"]) and local_ok and not is_closed:
                 due.append(max(now+0.05,p["last_off_"+b]+20,now+1))
-        if p["selected_box"] in BOXES and not busy:
+        if p["selected_box"] in BOXES and (not busy or (phase=="m" and p["command_"+p["selected_box"]]=="-")):
             b=p["selected_box"];w=cfg["wallboxes"][b]
             status=s(w["status"]);av=s(w["availability"]);ctl=s(w["control"])
             if phase in ("w","m") and status in cfg["nonactive_statuses"] and ctl=="off" and (av=="off" or status=="Unavailable"):
@@ -159,7 +175,7 @@ class Controller:
                     at(max(p["bmw_event"],p["pilot_"+b+"_event"])+cfg["initial_collision_wait_seconds"]+0.01)
         # Re-evaluate a live-vetoed command or a queued next dispatch after a
         # command was confirmed; other state events normally do this immediately.
-        if self.last_plan!="–" and self.active and self.can_send() and not busy:
+        if self.last_plan!="–" and self.active and self.can_send() and (not busy or (p["manual_target"] in BOXES and p["command_"+p["manual_target"]]=="-")):
             due.append(now+5)
         if not due:return
         delay=max(0.05,min(due)-now)

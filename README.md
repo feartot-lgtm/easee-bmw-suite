@@ -1,4 +1,4 @@
-# Easee BMW Suite – V5.0.0-beta.1
+# Easee BMW Suite – V5.0.0-beta.2
 
 Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
@@ -12,6 +12,14 @@ Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, loka
 - `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
 - `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
 - `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Änderungen in beta.2
+
+- Verlorene OCPP-AUS-/Stop-Bestätigungen: erneuter negativer Befehl nach 30 s bei geeigneten lokalen Zuständen. Unbekannte Zustände warten auf Ereignisse; keine periodische Abfrage im normalen Leerlauf. Eine andere unbenötigte Box kann auch bei ausstehendem AUS abgeschaltet werden. Automatische Ladeautorisierung erhält durch Timeout niemals eine Freigabe.
+- **Manuell laden ist eine eigenständige Administratorfreigabe.** BMW, GPS, Pilot-/Cloud-Verfügbarkeit und der Zustand der anderen Wallbox sind keine Voraussetzungen. Eine vorhandene Ladung an der anderen Box wird nicht beendet; paralleles Laden ist erlaubt. Die lokale OCPP-Bereitschaft der Zielbox, authentifizierte Bedienung, der Ausschluss einer zweiten Steuerung, die Schutzfunktionen der Wallbox und das Lastmanagement bleiben erforderlich. Ein einfacher alter AUS-Befehl der Zielbox kann durch eine neue absichtliche manuelle Anforderung bei bekanntem nichtladendem Zustand ersetzt werden. Ältere unklare Start-/Stop-Transaktionen werden nicht blind wiederholt oder freigegeben.
+- Wie bisher wartet eine Freigabe ohne eingestecktes Fahrzeug höchstens bis zum eingestellten manuellen Zeitlimit; die zuletzt gedrückte, noch nicht gestartete manuelle Anforderung hat Vorrang. Ein schon laufender Ladevorgang wird dadurch nicht beendet. Die Suite hält weiterhin nur eine logische BMW-/Freigabe-Bindung; die Energiebilanz unterstützt beide Boxen parallel. 
+- Der serialisierte Dispatcher begrenzt das Warten auf abbrechbare OCPP-Serviceaufrufe auf 10 s; unklare Befehle bleiben persistent gespeichert. Ein tatsächlicher Hardwarefehler oder eine dauerhaft nicht erreichbare Zielbox ist nicht durch Software aufhebbar. 
+- Keine Änderung an den Bilanzdateien, lokalen Entitätszuordnungen, Dashboarddateien oder Speicherformaten.
 
 ## Installation als HACS-Custom-Repository
 
