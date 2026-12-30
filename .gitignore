@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.log
+/config/
+/easee_bmw_suite_local.json
+*.csv
+.storage/

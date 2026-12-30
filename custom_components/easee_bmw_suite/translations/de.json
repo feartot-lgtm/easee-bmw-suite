@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Easee BMW Suite V5.0",
+        "description": "Nur bei abgesteckten Wallboxen konfigurieren. Aktivierung erfordert bestätigte Deaktivierung und sichere Migration der Altsteuerung.",
+        "data": {
+          "mode": "Betriebsmodus (shadow = Test ohne Befehle; active = produktiv)",
+          "energy_enabled": "Energiebilanz übernehmen (alte Integration zuvor deaktivieren)",
+          "legacy_automation": "Entitäts-ID der V4.6-Automatisierung; nach Deinstallation: none",
+          "initial_match_seconds": "Erstfreigabe / Wallbox-Wechsel (s)",
+          "replug_window_seconds": "Wiederanschluss gleiche Wallbox (s)",
+          "manual_request_timeout_seconds": "Manuelle Anforderung (s)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Bereits eingerichtet"
+    },
+    "error": {
+      "invalid_automation": "Ungültige Automatisierungs-ID"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Easee BMW Suite V5.0",
+        "description": "Nur bei abgesteckten Wallboxen konfigurieren. Aktivierung erfordert bestätigte Deaktivierung und sichere Migration der Altsteuerung.",
+        "data": {
+          "mode": "Betriebsmodus (shadow = Test ohne Befehle; active = produktiv)",
+          "energy_enabled": "Energiebilanz übernehmen (alte Integration zuvor deaktivieren)",
+          "legacy_automation": "Entitäts-ID der V4.6-Automatisierung; nach Deinstallation: none",
+          "initial_match_seconds": "Erstfreigabe / Wallbox-Wechsel (s)",
+          "replug_window_seconds": "Wiederanschluss gleiche Wallbox (s)",
+          "manual_request_timeout_seconds": "Manuelle Anforderung (s)"
+        }
+      }
+    },
+    "error": {
+      "invalid_automation": "Ungültige Automatisierungs-ID"
+    }
+  }
+}

@@ -1,5 +1,67 @@
-# Easee BMW Suite
+# Easee BMW Suite – V5.0.0-beta.1
 
-Home Assistant custom integration for two Easee chargers, BMW authorization and local energy accounting. V5.0 is being prepared for HACS; do not activate the integration until the migration guide and validation are complete.
+Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
-Installation-specific configuration and historical energy data remain local.
+**Vorabversion zur Migration einer vorhandenen V4.6/V2-Installation. Nicht ungeprüft aktivieren.** Die Softwaretests ersetzen keinen Test mit echten Wallboxen. Keine neue unabhängige Hardware-Sicherheitsfunktion und keine Lastmanagement-Funktion. Die vorhandenen Easee-Schutzfunktionen und das elektrische Lastmanagement bleiben erforderlich.
+
+## Architektur
+
+- `policy.py` / Jinja-Fachkern: bewährte V4.6-Entscheidungslogik, inkl. Replug, Wallbox-Wechsel, Cloud-Evidenz und manuelle Autorisierung.
+- `control.py` / `control_adapter.py`: serialisierte Ereignisverarbeitung, persistenter Zustand, bestätigte OCPP-Befehle, Ausschluss der Altsteuerung.
+- `energy.py` / `energy_engine.py`: nur während des Ladens aktive Quellen-Subskriptionen; Zählerdifferenzen und persistente Bilanz. Keine periodische historische Neuberechnung.
+- `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
+- `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
+- `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Installation als HACS-Custom-Repository
+
+1. **Vollständiges HA-Backup** inklusive Automatisierungen, Helfern, Konfiguration und `.storage` erstellen. Bestehende V4.6 und V2-Energieintegration zunächst unverändert lassen.
+2. HACS → benutzerdefinierte Repositories → `https://github.com/feartot-lgtm/easee-bmw-suite` → Kategorie **Integration**. Beta installieren, aber noch nicht die neue Integration aktivieren. Der erste veröffentlichte Stand ist ein Entwicklungsstand; eine stabile Release-Freigabe erfolgt erst nach realen Tests.
+3. Im HA-Terminal, mit den tatsächlichen IDs der eigenen Installation (Beispielwerte ersetzen):
+
+   ```sh
+   python3 /config/custom_components/easee_bmw_suite/setup.py \
+     --bmw-prefix example_bmw \
+     --grid-entity sensor.my_grid_power \
+     --outdoor-entity sensor.my_outdoor_temperature \
+     --prefix example_oben_=my_upper_ \
+     --prefix example_unten_=my_lower_ \
+     --prefix example_easee_oben_=my_upper_cloud_ \
+     --prefix example_easee_unten_=my_lower_cloud_ \
+     --entity sensor.example_grid_fallback=sensor.my_grid_fallback \
+     --entity sensor.example_pv_power=sensor.my_pv_power \
+     --entity sensor.example_battery_power=sensor.my_battery_power \
+     --entity input_text.example_legacy_state=input_text.my_old_state \
+     --entity automation.example_legacy_controller=automation.my_old_controller \
+     --install-dashboards
+   ```
+
+   Das Skript erstellt `/config/easee_bmw_suite_local.json` und beide Dashboard-YAMLs. Es fügt Dashboard-Definitionen nur dann mit Backup zu `configuration.yaml` hinzu, wenn keine vorhandene Lovelace-Konfiguration erkannt wird; andernfalls gibt es den zu ergänzenden Block aus. Keine Änderungen an privaten HA-Registern, Ladebefehlen oder bestehenden Automatisierungen. Prüfe vor dem Neustart die HA-Konfiguration.
+4. Abweichende Entity-IDs im lokalen JSON unter `entity_map` ergänzen: Schlüssel sind die generischen Standard-IDs aus `settings.py` und den Dashboard-Templates, Werte sind die echten lokalen IDs. Positive Netzleistung beim Primärzähler, negative Netzleistung beim GoodWe-Fallback, positive Speicherentladung. Leistung in W/kW, Energie in Wh/kWh, Preis in EUR/kWh. BMW-Kabel und Standort müssen die bisherigen Zustände liefern. Das Paket ist für genau zwei logisch als oben/unten bezeichnete Wallboxen konzipiert.
+5. Lovelace-Ressource als JavaScript-Modul hinzufügen: `/easee_bmw_suite/v5/card.js` (Einstellungen → Dashboards → Ressourcen; bei YAML-Ressourcenmodus zum vorhandenen YAML-Block hinzufügen). Beide neuen Dashboards sind eigenständig, alte bleiben verfügbar.
+6. **Big Bang nur im sicheren Leerlauf:** beide Kabel vom Auto ab, beide Wallboxen OCPP-bestätigt deaktiviert (Availability off, Charge control off, Status Unavailable), beide Pilots a, BMW-Kabel off; alter V4.6-Speicher in Phase i, keine offenen Befehle/Stops/Anforderungen. V4.6-Automation ausschalten (laufende Aktionen stoppen). Alte Energieintegration deaktivieren, nicht löschen. Alte Dateien und Helfer bis nach erfolgreicher Migration erhalten.
+7. HA neu starten, Einstellungen → Geräte & Dienste → Integration hinzufügen → Easee BMW Suite. `mode: active`, `energy_enabled: true`, korrekte alte Automation-ID; die drei Zeitfenster nach Wunsch (180/60/120 s). Der Controller verweigert erste Aktivierung bei fehlendem Altzustand oder nicht bestätigtem sicherem Zustand. Die Energiebilanz braucht den vorhandenen validierbaren V2-Store; keine stille Neuerstellung, kein öffentlicher Import persönlicher Daten. Die Integration kann bei Energiemodulfehler die Steuerung unabhängig betreiben, meldet den Fehler jedoch im Steuersensor.
+8. Vor erstem Ladeversuch Steuersensor `sensor.easee_bmw_ladesteuerung`: ready, migration_complete, energy_running true, keine faults; beide neue Energiesensoren: storage_ok true, keine register_anomaly, historische Bilanz identisch. Erst danach manuell/automatisch oben und unten testen; Wechsel beider Richtungen, fehlende Cloud-Meldung, Pause und Ende testen.
+9. Erst nach realem erfolgreichen Test und Backup in Optionen `legacy_automation: none` setzen (beide Boxen abgesteckt, keine Sitzung). Alte Automation/Helfer/Integration und alten Dashboard-Resource-Eintrag entfernen oder offline archivieren. Alte Store-Datei nicht direkt editieren. Bei Rückkehr zu V4.6 **zuerst V5 deaktivieren**, bevor der alte Controller wieder aktiviert wird. Neue Energiedifferenzen separat sichern; ein Rollback ist kein automatischer Rückimport.
+
+## Lokale Daten, Updates und Historie
+
+Die persönliche Bilanz wird aus der bisherigen Integration kopiert, nicht aus diesem Repository. Für eine vorhandene historische letzte Session kann das lokale JSON zusätzlich `historical_last_session` (objektweise nach Box, Felder box/seed/tx/register/bridge/kwh/price) enthalten; die Karte verwendet diese ausschließlich bei streng übereinstimmenden Sensor- und Ledgerwerten. Sie wird nie ein zweites Mal gebucht. Historisch geschätzte Anteile sind keine geeichten Messwerte.
+
+Nach HACS-Aktualisierung HA neu starten. Lokale Konfiguration und Store bleiben erhalten. Nur wenn Dashboard-Templates geändert wurden, die generierten Dashboarddateien erneuern:
+
+```sh
+python3 /config/custom_components/easee_bmw_suite/setup.py --refresh-dashboards
+```
+
+Dabei bleiben Sicherungskopien der generierten Dateien erhalten. Geänderte JavaScript-Karte erneut laden (ggf. Browsercache aktualisieren). HACS installiert Code, nicht die persönlichen Konfigurationsdaten und keine HA-Dashboards automatisch.
+
+## Tests
+
+```sh
+python -m pip install Jinja2 PyYAML
+python -m unittest discover -s tests -p 'test_*.py'
+node tests/test_ui.cjs
+```
+
+Die Tests erzeugen eine rein synthetische Bilanz im Speicher. Es gibt keine tatsächlichen Ladevorgänge, VIN, Adressen, IPs oder Zugangsdaten im Repository. GitHub Actions prüft Python und JavaScript, nicht echte HA-Geräte. Der separate Fachlogik-Regressionsharness der Altversion wurde lokal ausgeführt und enthält keine öffentlichen Installationsdaten. 

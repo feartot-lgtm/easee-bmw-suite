@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Easee BMW Suite V5.0",
+        "description": "Configure only while disconnected. Active mode requires verified safe migration and a disabled legacy controller.",
+        "data": {
+          "mode": "Mode (shadow / active)",
+          "energy_enabled": "Enable migrated energy ledger",
+          "legacy_automation": "Legacy V4.6 automation ID (after removal: none)",
+          "initial_match_seconds": "Initial match / transfer (s)",
+          "replug_window_seconds": "Same wallbox replug (s)",
+          "manual_request_timeout_seconds": "Manual request (s)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Already configured"
+    },
+    "error": {
+      "invalid_automation": "Invalid automation ID"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Easee BMW Suite V5.0",
+        "description": "Configure only while disconnected. Active mode requires verified safe migration and a disabled legacy controller.",
+        "data": {
+          "mode": "Mode (shadow / active)",
+          "energy_enabled": "Enable migrated energy ledger",
+          "legacy_automation": "Legacy V4.6 automation ID (after removal: none)",
+          "initial_match_seconds": "Initial match / transfer (s)",
+          "replug_window_seconds": "Same wallbox replug (s)",
+          "manual_request_timeout_seconds": "Manual request (s)"
+        }
+      }
+    },
+    "error": {
+      "invalid_automation": "Invalid automation ID"
+    }
+  }
+}

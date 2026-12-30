@@ -1,0 +1,17 @@
+{
+  "domain": "easee_bmw_suite",
+  "name": "Easee BMW Suite",
+  "version": "5.0.0-beta.1",
+  "config_flow": true,
+  "iot_class": "local_push",
+  "integration_type": "service",
+  "dependencies": [
+    "http"
+  ],
+  "requirements": [],
+  "codeowners": [
+    "@feartot-lgtm"
+  ],
+  "documentation": "https://github.com/feartot-lgtm/easee-bmw-suite",
+  "issue_tracker": "https://github.com/feartot-lgtm/easee-bmw-suite/issues"
+}

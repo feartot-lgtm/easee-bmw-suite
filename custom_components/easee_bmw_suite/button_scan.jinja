@@ -1,0 +1,16 @@
+{%- set ns = namespace(raw={}, seen=[], valid=[]) -%} {%- for group in [manual_buttons,stop_buttons] -%}
+  {%- set typ = 'start' if loop.index0 == 0 else 'stop' -%}
+  {%- for k in ['oben','unten'] -%}
+    {%- set e = group[k] -%}
+    {%- set raw = states(e) -%}
+    {%- set stamp = (as_timestamp(raw,0)*1000)|int(0) -%}
+    {%- set ns.raw = dict(ns.raw, **{e:raw}) -%}
+    {%- set ns.seen = ns.seen + [stamp] -%}
+    {%- if stamp > 0 and states[e] is not none and
+           (as_timestamp(states[e].last_changed,0)-stamp/1000)|abs <= 2 and
+           0 <= as_timestamp(now())-stamp/1000 and
+           states[e].context is defined and states[e].context.user_id is not none -%}
+      {%- set ns.valid = ns.valid + [dict(box=k,typ=typ,stamp=stamp,index=(0 if typ=='start' else 2)+(0 if k=='oben' else 1))] -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endfor -%} {{ dict(raw=ns.raw,seen=ns.seen,valid=ns.valid|sort(attribute='stamp')) }}

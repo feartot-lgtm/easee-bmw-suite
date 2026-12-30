@@ -1,0 +1,206 @@
+title: Wallboxen Mobil V5
+views:
+- title: Laden
+  path: laden
+  type: masonry
+  cards:
+  - type: vertical-stack
+    cards:
+    - type: markdown
+      title: Ladesteuerung
+      content: |-
+        {% set a=states.sensor.easee_bmw_ladesteuerung.attributes if states('sensor.easee_bmw_ladesteuerung') not in ['unknown','unavailable'] else {} %}
+        {% set phases={'i':'Bereit / kein Auftrag','w':'Automatische Aktivierung','p':'Wartet auf Easee','v':'BMW-Autorisierung wird geprüft','s':'Automatischer Start ausstehend','a':'Automatische Sitzung','g':'Wiederanschluss','m':'Manuelle Aktivierung','t':'Manueller Start ausstehend','j':'Manuelle Sitzung'} %}
+        {% set messages={'idle':'Keine Anforderung','queued':'Anforderung gespeichert','waiting_ocpp':'Wartet auf OCPP','waiting_other':'Wartet auf andere Wallbox','waiting_other_off':'Wartet auf bestätigtes AUS','waiting_plug':'Wartet auf Fahrzeug','start_pending':'Startbefehl gesendet','started':'Freigabe bestätigt','already':'Bereits aktiv','timeout':'Anforderung abgelaufen','blocked':'Freigabe blockiert','cancelled':'Freigabe abgebrochen','stopping':'Stop ausstehend','stopped':'Stop bestätigt, Wallbox aus','restart':'Alte Anforderung verworfen'} %}
+        {% if a.get('mode')=='shadow' %}**Testmodus · keine Ladebefehle**{% elif not a.get('ready') or a.get('fault') or a.get('inhibited') %}⚠️ **Ladesteuerung gesperrt**{% else %}**{{ phases.get(a.get('phase'),'Initialisierung') }}**{% if a.get('selected_box','none')!='none' %} · {{ a.selected_box|capitalize }}{% endif %}{% endif %}
+
+        {% if a.get('manual_result','idle')!='idle' %}Manuell: {{ messages.get(a.manual_result,a.manual_result) }} · {{ a.get('manual_result_box','')|capitalize }}{% endif %}
+        {% if a.get('command_oben','-')!='-' or a.get('command_unten','-')!='-' %}
+        ⚠️ OCPP-Bestätigung ausstehend
+        {% endif %}
+        {% if a.get('setup_error') or a.get('fault') or a.get('inhibited') %}
+        {{ a.get('setup_error') or a.get('fault') or a.get('inhibited') }}
+        {% endif %}
+        {% if a.get('energy_error') %}⚠️ Energie: {{ a.energy_error }}{% endif %}
+    - type: custom:easee-bmw-suite-card
+      name: Wallbox Oben
+      status_entity: sensor.example_oben_status_connector
+      availability_entity: switch.example_oben_availability
+      charge_control_entity: switch.example_oben_charge_control
+      power_entities:
+      - sensor.example_oben_power_active_import
+      - sensor.example_easee_oben_power
+      - sensor.example_oben_power
+      session_entity: sensor.example_oben_energy_session
+      energy_entity: sensor.example_oben_energy_active_import_register
+      attribution_entity: sensor.easee_bmw_energie_oben
+      box: oben
+      other_status_entity: sensor.example_unten_status_connector
+      controller_entity: sensor.easee_bmw_ladesteuerung
+      transaction_entity: sensor.example_oben_transaction_id
+      pilot_entity: sensor.example_oben_pilot_mode
+      soc_entity: sensor.demo_vehicle_battery_hv_state_of_charge
+      target_soc_entity: sensor.demo_vehicle_battery_ev_target_state_of_charge
+      outdoor_temperature_entity: sensor.example_outdoor_temperature
+      hv_temperature_entity: null
+      wallbox_temperature_entity: sensor.example_oben_temperature
+    - type: grid
+      columns: 2
+      square: false
+      cards:
+      - type: button
+        name: Manuell laden
+        show_state: false
+        icon: mdi:ev-station
+        tap_action:
+          action: perform-action
+          perform_action: easee_bmw_suite.manual_start
+          data:
+            box: oben
+        hold_action:
+          action: none
+        double_tap_action:
+          action: none
+        icon_height: 28px
+      - type: button
+        name: Laden beenden
+        show_state: false
+        icon: mdi:stop-circle-outline
+        tap_action:
+          action: perform-action
+          perform_action: easee_bmw_suite.manual_stop
+          data:
+            box: oben
+        hold_action:
+          action: none
+        double_tap_action:
+          action: none
+        icon_height: 28px
+    - type: custom:easee-bmw-suite-card
+      name: Wallbox Unten
+      status_entity: sensor.example_unten_status_connector
+      availability_entity: switch.example_unten_availability
+      charge_control_entity: switch.example_unten_charge_control
+      power_entities:
+      - sensor.example_unten_power_active_import
+      - sensor.example_easee_unten_power
+      - sensor.example_unten_power
+      session_entity: sensor.example_unten_energy_session
+      energy_entity: sensor.example_unten_energy_active_import_register
+      attribution_entity: sensor.easee_bmw_energie_unten
+      box: unten
+      other_status_entity: sensor.example_oben_status_connector
+      controller_entity: sensor.easee_bmw_ladesteuerung
+      transaction_entity: sensor.example_unten_transaction_id
+      pilot_entity: sensor.example_unten_pilot_mode
+      soc_entity: sensor.demo_vehicle_battery_hv_state_of_charge
+      target_soc_entity: sensor.demo_vehicle_battery_ev_target_state_of_charge
+      outdoor_temperature_entity: sensor.example_outdoor_temperature
+      hv_temperature_entity: null
+      wallbox_temperature_entity: sensor.example_unten_temperature
+    - type: grid
+      columns: 2
+      square: false
+      cards:
+      - type: button
+        name: Manuell laden
+        show_state: false
+        icon: mdi:ev-station
+        tap_action:
+          action: perform-action
+          perform_action: easee_bmw_suite.manual_start
+          data:
+            box: unten
+        hold_action:
+          action: none
+        double_tap_action:
+          action: none
+        icon_height: 28px
+      - type: button
+        name: Laden beenden
+        show_state: false
+        icon: mdi:stop-circle-outline
+        tap_action:
+          action: perform-action
+          perform_action: easee_bmw_suite.manual_stop
+          data:
+            box: unten
+        hold_action:
+          action: none
+        double_tap_action:
+          action: none
+        icon_height: 28px
+    - type: markdown
+      title: BMW und Verbindungen
+      content: |-
+        {% set b=states('binary_sensor.demo_vehicle_charging_cable') %}
+        {% set g=states('device_tracker.demo_vehicle') %}
+        {% set u=states('binary_sensor.example_easee_oben_online') %}
+        {% set l=states('binary_sensor.example_easee_unten_online') %}
+        {% set oc=namespace(bad=[]) %}
+        {% for k in ['oben','unten'] %}
+          {% if states('sensor.'~k~'_status_connector') in ['unknown','unavailable'] or states('switch.'~k~'_availability') not in ['on','off'] or states('switch.'~k~'_charge_control') not in ['on','off'] %}{% set oc.bad=oc.bad+[k|capitalize] %}{% endif %}
+        {% endfor %}
+        **BMW:** {{ 'Zuhause' if g=='home' else 'Standort unbekannt' if g in ['unknown','unavailable'] else 'Nicht zuhause / andere Zone' }} · Kabel {{ 'verbunden' if b=='on' else 'getrennt' if b=='off' else 'unbekannt' }}
+
+        BMW CarData: {{ '🟢 Daten vorhanden' if b in ['on','off'] and g not in ['unknown','unavailable'] else '🔴 Daten fehlen' }}
+
+        Easee: Oben {{ '🟢' if u=='on' else '🔴' if u=='off' else '⚪' }} · Unten {{ '🟢' if l=='on' else '🔴' if l=='off' else '⚪' }}
+
+        OCPP: {{ '🟢 Zustände verfügbar' if not oc.bad else '🔴 Unbekannt: '~(oc.bad|join(', ')) }}
+
+        *Letzte bekannte Zustände; kein Nachweis frischer Cloud-Daten.*
+- title: Diagnose
+  path: diagnose
+  type: masonry
+  cards:
+  - type: markdown
+    title: Ladesteuerung
+    content: |-
+      {% set a=states.sensor.easee_bmw_ladesteuerung.attributes if states('sensor.easee_bmw_ladesteuerung') not in ['unknown','unavailable'] else {} %}
+      {% set phases={'i':'Bereit / kein Auftrag','w':'Automatische Aktivierung','p':'Wartet auf Easee','v':'BMW-Autorisierung wird geprüft','s':'Automatischer Start ausstehend','a':'Automatische Sitzung','g':'Wiederanschluss','m':'Manuelle Aktivierung','t':'Manueller Start ausstehend','j':'Manuelle Sitzung'} %}
+      {% set messages={'idle':'Keine Anforderung','queued':'Anforderung gespeichert','waiting_ocpp':'Wartet auf OCPP','waiting_other':'Wartet auf andere Wallbox','waiting_other_off':'Wartet auf bestätigtes AUS','waiting_plug':'Wartet auf Fahrzeug','start_pending':'Startbefehl gesendet','started':'Freigabe bestätigt','already':'Bereits aktiv','timeout':'Anforderung abgelaufen','blocked':'Freigabe blockiert','cancelled':'Freigabe abgebrochen','stopping':'Stop ausstehend','stopped':'Stop bestätigt, Wallbox aus','restart':'Alte Anforderung verworfen'} %}
+      {% if a.get('mode')=='shadow' %}**Testmodus · keine Ladebefehle**{% elif not a.get('ready') or a.get('fault') or a.get('inhibited') %}⚠️ **Ladesteuerung gesperrt**{% else %}**{{ phases.get(a.get('phase'),'Initialisierung') }}**{% if a.get('selected_box','none')!='none' %} · {{ a.selected_box|capitalize }}{% endif %}{% endif %}
+
+      {% if a.get('manual_result','idle')!='idle' %}Manuell: {{ messages.get(a.manual_result,a.manual_result) }} · {{ a.get('manual_result_box','')|capitalize }}{% endif %}
+      {% if a.get('command_oben','-')!='-' or a.get('command_unten','-')!='-' %}
+      ⚠️ OCPP-Bestätigung ausstehend
+      {% endif %}
+      {% if a.get('setup_error') or a.get('fault') or a.get('inhibited') %}
+      {{ a.get('setup_error') or a.get('fault') or a.get('inhibited') }}
+      {% endif %}
+      {% if a.get('energy_error') %}⚠️ Energie: {{ a.energy_error }}{% endif %}
+  - type: markdown
+    title: Ressourcen und Zeitfenster
+    content: |-
+      {% set a=states.sensor.easee_bmw_ladesteuerung.attributes if states('sensor.easee_bmw_ladesteuerung') not in ['unknown','unavailable'] else {} %}
+      | Prüfung | Wert |
+      |---|---:|
+      | Erstfreigabe / Wechsel | {{ a.get('initial_match_seconds','—') }} s |
+      | Wiederanschluss | {{ a.get('replug_window_seconds','—') }} s |
+      | Manuell | {{ a.get('manual_request_timeout_seconds','—') }} s |
+      | Steuerereignisse | {{ a.get('event_count','—') }} |
+      | Timer-Auslösungen | {{ a.get('timer_count','—') }} |
+      | Timer geplant | {{ a.get('timer_armed','—') }} |
+      | OCPP-Befehle | {{ a.get('command_count','—') }} |
+      | Speicherungen | {{ a.get('write_count','—') }} |
+      | Letzter Plan | {{ a.get('last_plan','—') }} |
+
+      {% for b in ['oben','unten'] %}
+      **{{ b|capitalize }}**: Quellenlistener {{ state_attr('sensor.easee_bmw_energie_'~b,'live_source_listener') }}, Berechnungen {{ state_attr('sensor.easee_bmw_energie_'~b,'ingest_count') }}, Speicherungen {{ state_attr('sensor.easee_bmw_energie_'~b,'save_count') }}
+      {% endfor %}
+  - type: entities
+    title: Energiebilanz
+    entities:
+    - sensor.easee_bmw_energie_oben
+    - sensor.easee_bmw_energie_unten
+    - sensor.easee_bmw_ladesteuerung
+  - type: entities
+    title: OCPP und Cloud
+    entities:
+    - sensor.example_oben_status_connector
+    - sensor.example_unten_status_connector
+    - sensor.example_oben_pilot_mode
+    - sensor.example_unten_pilot_mode
+    - binary_sensor.example_easee_oben_online
+    - binary_sensor.example_easee_unten_online

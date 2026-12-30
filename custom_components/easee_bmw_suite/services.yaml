@@ -1,0 +1,22 @@
+manual_start:
+  name: Manuell laden
+  description: Explizite manuelle Anforderung an die Ladefreigabe, ohne BMW- und Easee-Cloud-Paar.
+  fields:
+    box:
+      required: true
+      selector:
+        select:
+          options:
+            - oben
+            - unten
+manual_stop:
+  name: Laden beenden
+  description: Explizite Stop-Anforderung mit OCPP-Bestätigung und Sperre.
+  fields:
+    box:
+      required: true
+      selector:
+        select:
+          options:
+            - oben
+            - unten

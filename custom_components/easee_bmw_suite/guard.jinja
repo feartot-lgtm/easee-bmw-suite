@@ -1,0 +1,60 @@
+{%- if repeat.item == 'send' and states(memory) != command_memory -%}
+  {{ false }}
+{%- else -%}
+  {%- set w=wallboxes[decision.target] -%}
+  {%- set s=states(w.status) -%}
+  {%- set av=states(w.availability) -%}
+  {%- set ctl=states(w.control) -%}
+  {%- if decision.cmd in ['x','y'] -%}
+    {{ decision.explicit_stop and (s in active_statuses or ctl=='on') and ctl in known_switch_states }}
+  {%- else -%}
+    {# Live-Check: Seit dem Entscheiden darf kein Anschluss-/Tasterwechsel unbemerkt sein. #}
+    {%- set live=namespace(unchanged=true,button_changed=false) -%}
+    {%- for e in decision.snapshot_ids -%}
+      {%- if as_timestamp(states[e].last_changed,0)!=decision.snapshot_times[loop.index0] -%}
+        {%- set live.unchanged=false -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- for e in decision.button_raw -%}
+      {%- if states(e)!=decision.button_raw[e] -%}
+        {%- set live.button_changed=true -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- set local_ok=live.unchanged and s in nonactive_statuses and ctl=='off' and av in known_switch_states -%}
+    {%- if decision.cmd in ['d','f'] -%}
+      {{ local_ok and (decision.cmd=='f' or decision.explicit_stop or
+         ((av=='on' or s!='Unavailable') and not live.button_changed)) }}
+    {%- elif not local_ok or live.button_changed or as_timestamp(now())|int(0)>decision.deadline -%}
+      {{ false }}
+    {%- else -%}
+      {# Start und Wake: andere Box muss lokal bestätigt AUS sein. #}
+      {%- set o=wallboxes['unten' if decision.target=='oben' else 'oben'] -%}
+      {%- set other_status=states(o.status) -%}
+      {%- set other_av=states(o.availability) -%}
+      {%- set other_safe=other_status in nonactive_statuses+fault_statuses and
+            is_state(o.control,'off') and other_av in known_switch_states -%}
+      {%- set other_off=other_safe and other_status=='Unavailable' and other_av=='off' -%}
+      {%- set wake_ready=decision.cmd=='w' and (av=='off' or s=='Unavailable') -%}
+      {%- set start_ready=decision.cmd=='s' and s=='Preparing' and av=='on' and
+            as_timestamp(now())-as_timestamp(states[w.status].last_changed,0)>=1 -%}
+      {%- if not other_safe or not (wake_ready or start_ready) -%}
+        {{ false }}
+      {%- elif decision.kind=='manual' -%}
+        {{ decision.req==decision.target and other_off }}
+      {%- elif not is_state(bmw_tracker,'home') -%}
+        {{ false }}
+      {%- elif decision.kind=='replug' -%}
+        {{ start_ready and other_off and not is_state(w.enabled,'off') and states(bmw_cable) in ['on','off'] }}
+      {%- else -%}
+        {# Erstfreigabe: beide Clouds und Pilot eindeutig. #}
+        {%- set cloud_ok=is_state(w.online,'on') and is_state(o.online,'on') -%}
+        {%- set pilot_ok=states(w.pilot)|lower in connected_pilot and states(o.pilot)|lower in disconnected_pilot -%}
+        {%- set cable=states(bmw_cable) -%}
+        {%- set enabled=states(w.enabled) -%}
+        {{ decision.kind=='initial' and cloud_ok and pilot_ok and other_off and
+           ((wake_ready and enabled in known_switch_states) or
+            (start_ready and enabled=='on' and cable=='on' and other_status in ['Available','Unavailable'])) }}
+      {%- endif -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endif -%}
