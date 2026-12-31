@@ -288,7 +288,7 @@
           @container (max-width:235px) {.locks{grid-template-columns:1fr;gap:4px;}}
           .house b {color:var(--primary-text-color);font-weight:650;}
           .coverage:empty,.session-dates:empty {display:none;}
-          .session-dates {font-size:12px;line-height:1.4;margin-top:3px;color:var(--primary-text-color);overflow-wrap:anywhere;}
+          .session-dates {font-size:12px;line-height:1.4;margin-top:3px;color:var(--primary-text-color);white-space:nowrap;letter-spacing:-.1px;}
           .coverage {font-size:11px;line-height:1.3;margin-top:4px;overflow-wrap:anywhere;}
           .cost {font-size:12px;color:var(--secondary-text-color);font-weight:600;white-space:nowrap;}
           .session {font-size:clamp(13px,4.6cqi,19px);}
@@ -616,15 +616,20 @@
       const now=Date.now(), c=this._config, states=this._hass?.states??{};
       const elapsed=this._el("duration"), plug=this._el("connected"), dates=this._el("session-dates");
       const tz=this._hass?.config?.time_zone;
-      const dateText=t=>{
-        const fmt=new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:tz});
-        return fmt.format(new Date(t))+" Uhr";
-      };
+      const dateText=t=>new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"2-digit",year:"numeric",timeZone:tz}).format(new Date(t));
+      const clockText=t=>new Intl.DateTimeFormat("de-DE",{hour:"2-digit",minute:"2-digit",timeZone:tz}).format(new Date(t));
       const timestamp=v=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v*1000<=now?v*1000:null;
       const display=(start,end)=>{
         if(start!==null&&end!==null&&end<start)return false;
         if(start===null&&end===null)return false;
-        dates.textContent=[start===null?"":("Beginn: "+dateText(start)),end===null?"":("Ende: "+dateText(end))].filter(Boolean).join(" · ");
+        if(start!==null&&end!==null){
+          const a=dateText(start),b=dateText(end);
+          dates.textContent=a===b?`${a} · ${clockText(start)}–${clockText(end)} Uhr`:
+            `${a} ${clockText(start)} – ${b} ${clockText(end)}`;
+        }else{
+          const t=start??end;
+          dates.textContent=`${start!==null?"Beginn":"Ende"}: ${dateText(t)} ${clockText(t)} Uhr`;
+        }
         dates.title="Zeitzone von Home Assistant; Sessionzeitraum, nicht reine aktive Ladezeit.";
         return true;
       };

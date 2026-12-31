@@ -88,7 +88,7 @@ function fixtures(b){
   change("oben","pilot_entity","b",52);
   time(52);await create("oben");await create("unten");
   expect("oben","35 min","52 min");expect("unten","—","—");
-  eq(val("oben","session-dates"),"Beginn: 29.12.2026, 13:02 Uhr");
+  eq(val("oben","session-dates"),"Beginn: 29.12.2026 13:02 Uhr");
   eq(val("oben","total"),"1.010 kWh");eq(val("oben","week"),"40 kWh");
   eq(val("oben","month"),"48 kWh");eq(val("oben","session"),"4,3 kWh");
   eq(val("oben","status"),"Pause durch Fahrzeug");eq(val("oben","soc"),"97 %");eq(val("oben","target"),"/ 85 %");
@@ -112,7 +112,7 @@ function fixtures(b){
   change("oben","status_entity","Unavailable",m+20);
   change("oben","pilot_entity","b",m+20);update();
   time(m+22);render();expect("oben","45 min","2 T 03 h");
-  eq(val("oben","session-dates"),"Beginn: 29.12.2026, 13:02 Uhr · Ende: 31.12.2026, 16:37 Uhr");
+  eq(val("oben","session-dates"),"29.12.2026 13:02 – 31.12.2026 16:37");
   // New transaction while cable remains: time resets, cable duration persists.
   change("oben","transaction_entity","23456",m+22);
   change("oben","status_entity","Charging",m+22);update();
@@ -375,11 +375,11 @@ function fixtures(b){
   eq(val("unten","session-dates"),"Letzter Ladetag: 27.12.2026");
   lower.attributes.last_session_fallback.start=Date.parse("2026-12-26T22:00:00+01:00")/1000;
   lower.attributes.last_session_fallback.end=Date.parse("2026-12-27T07:15:00+01:00")/1000;
-  update();eq(val("unten","session-dates"),"Beginn: 26.12.2026, 22:00 Uhr · Ende: 27.12.2026, 07:15 Uhr");
+  update();eq(val("unten","session-dates"),"26.12.2026 22:00 – 27.12.2026 07:15");
   const old=JSON.stringify(lower.attributes);
   cards.unten.disconnectedCallback();await create("unten");
   eq(JSON.stringify(lower.attributes),old);eq(val("unten","session"),"3,3 kWh");
-  eq(val("unten","session-dates"),"Beginn: 26.12.2026, 22:00 Uhr · Ende: 27.12.2026, 07:15 Uhr");
+  eq(val("unten","session-dates"),"26.12.2026 22:00 – 27.12.2026 07:15");
   // No stale fallback after register advances, during new transaction, or in cloud/HA outage.
   state(configs.unten.energy_entity,40.01,"kWh");update();eq(val("unten","session"),"— kWh");eq(val("unten","session-dates"),"");
   state(configs.unten.energy_entity,40,"kWh");
@@ -403,7 +403,7 @@ function fixtures(b){
   lower.attributes.storage_ok=true;lower.attributes.session_tx="90909";lower.attributes.session_start=at(-30)/1000;lower.attributes.session_end=at(-10)/1000;
   lower.attributes.last_session_fallback=null;state(configs.unten.session_entity,2.1,"kWh");
   cards.unten._history=null;update();
-  eq(val("unten","session-dates"),"Beginn: 29.12.2026, 12:30 Uhr · Ende: 29.12.2026, 12:50 Uhr");
+  eq(val("unten","session-dates"),"29.12.2026 · 12:30–12:50 Uhr");
   state(configs.unten.transaction_entity,"90910");update();eq(val("unten","session-dates"),"");
   console.log(checks+" assertions passed (mocked HA histories, pause/resume, 2 days, race, reconnect, energy and lock)");
 })().catch(err=>{console.error(err);process.exit(1)});

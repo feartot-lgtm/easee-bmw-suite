@@ -1,4 +1,4 @@
-# Easee BMW Suite – V5.0.2
+# Easee BMW Suite – V5.0.3
 
 Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
@@ -12,6 +12,10 @@ Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, loka
 - `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
 - `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
 - `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Änderungen in V5.0.3
+
+- Sessionzeitraum in einer kompakten Zeile, bei gleichem Tag mit nur einem Datum.
 
 ## Änderungen in V5.0.2
 
