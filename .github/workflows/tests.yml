@@ -27,11 +27,11 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Publish V5.0.1
+      - name: Publish V5.0.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 -c 'import json; print(json.load(open("custom_components/easee_bmw_suite/manifest.json"))["version"])')
-          if [ "$version" != "5.0.1" ]; then exit 0; fi
+          if [ "$version" != "5.0.2" ]; then exit 0; fi
           if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
-          gh release create "v$version" --target "$GITHUB_SHA" --title "Easee BMW Suite V5.0.1" --notes "Recover missing OCPP StatusNotification after accepted commands; event-driven, bounded read-only status queries; preserve manual fallback and existing energy ledger. All automated regression checks passed. Real wallbox acceptance testing remains outstanding. Update using HACS and restart Home Assistant; no setup script or historical import required."
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Easee BMW Suite V5.0.2" --notes "Fix transaction identity for unassigned energy; show last Easee session when OCPP is missing; guarded one-time ledger correction; persistent session timestamps, verified historical session dates, preserve lock semantics and all charge control. All automated regression checks passed. Real wallbox acceptance testing remains outstanding. Update using HACS and restart Home Assistant; no setup script or historical import required."

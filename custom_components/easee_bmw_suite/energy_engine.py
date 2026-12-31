@@ -19,6 +19,8 @@ MAX_GAP = 45
 MAX_PENDING = 720
 INACTIVE = frozenset(('Available','Preparing','SuspendedEV','SuspendedEVSE','Finishing','Unavailable','Reserved'))
 EPS = 1e-8
+SESSION_EPS = .0005
+FINISHED = frozenset(('Available','Unavailable','Finishing','Reserved'))
 
 def num(value, signed=False):
     try:
@@ -54,6 +56,7 @@ class Box:
     register: float|None
     tx: str|None
     session: float|None = None
+    tx_idle: bool = False  # Explicit OCPP transaction ID 0, not missing/unknown.
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -161,6 +164,8 @@ class Engine:
             'boxes':{x:{'reg':None,'tx':None,'session':bucket(),'lifetime':bucket(), 'days':{},'resets':0,'reg_low':False,'old_txs':[]} for x in BOXES}}
         self.prev=None
         self.pending=[[],[]]
+        # Transaction identity is independent of valid power/source samples.
+        self.pending_txs=[set(),set()]
         self.lost=[False,False]
         self.unavailable=[False,False]
         self.dirty=False
@@ -294,7 +299,7 @@ class Engine:
 
     def _allocate_delta(self,i,delta,snap):
         segments=self.pending[i]; d=self.state['boxes'][BOXES[i]]
-        weights=defaultdict(bucket); txs=set(); incomplete=self.lost[i]
+        weights=defaultdict(bucket); txs=set(self.pending_txs[i]); incomplete=self.lost[i]
         # A charging status may precede its first positive OCPP power update by <=30 s.
         # Retrospective use of a positive reading is limited to the SAME observed transaction.
         def resolve(k,j):
@@ -312,7 +317,6 @@ class Engine:
             if powers[i] is None:
                 incomplete=True;continue
             if powers[i]<=EPS: continue
-            txs.add(s.boxes[i].tx)
             values=[value if t1<=s.expires[j] else None for j,value in enumerate((s.grid,s.pv,s.battery))]
             parts=allocation(powers,*values)[i]
             for day,dt in self._split_days(t0,t1):
@@ -322,8 +326,17 @@ class Engine:
         # Meter advancement is authoritative. When duration/source data are missing, do not
         # infer time or origin from the grid spike; record all affected energy as unknown.
         tx=next(iter(txs)) if len(txs)==1 and None not in txs else None
-        if not segments:
-            if self.prev and self.prev.boxes[i].tx==snap.boxes[i].tx==d['tx']: tx=d['tx']
+        if not txs and not segments:
+            # Even without source provenance, a continuous, known transaction
+            # can receive unknown energy. Never attach an old tail to a new ID.
+            prior=self.prev.boxes[i] if self.prev else None
+            b=snap.boxes[i]
+            if d['tx'] and prior and prior.tx==b.tx==d['tx']:
+                tx=d['tx']
+            elif (d['tx'] and prior and prior.tx==d['tx'] and b.tx is None
+                    and b.status in FINISHED and b.session is not None
+                    and abs(b.session-tsum(d['session'])-delta)<=SESSION_EPS):
+                tx=d['tx']
             # No transaction assignment from restart alone.
         if incomplete or weight<=EPS:
             self._book(i,{self.day(snap.at):((0.,0.,0.,delta),0.)},tx)
@@ -346,14 +359,29 @@ class Engine:
                 if d['tx']:
                     d['old_txs']=(d.get('old_txs',[])+[d['tx']])[-32:]
                 d['tx']=b.tx;d['session']=bucket();self.dirty=True
+                prior=prev.boxes[i] if prev else None
+                d['session_start']=(snap.at if prior and (prior.tx_idle or prior.tx)
+                                    and prior.status in INACTIVE|{'Charging'} else None)
+                d['session_end']=None
+                d.pop('historical_session_dates',None)
+            if prev and d['tx']:
+                prior=prev.boxes[i]
+                if b.tx_idle and prior.tx==d['tx'] and prior.status in INACTIVE|{'Charging'}:
+                    d['session_end']=snap.at;self.dirty=True
+                elif b.tx==d['tx'] and d.get('session_end') is not None:
+                    d['session_end']=None;self.dirty=True
             if prev is not None:
                 dt=snap.at-prev.at
                 prior=prev.boxes[i]
                 if prior.status=='Charging':
+                    if len(self.pending_txs[i])<2:self.pending_txs[i].add(prior.tx)
+                    elif prior.tx not in self.pending_txs[i]:self.pending_txs[i].add(None)
                     if dt>MAX_GAP: self.lost[i]=True
                     else: self.pending[i].append((prev.at,snap.at,prev,old_price))
                 elif prior.status not in INACTIVE:
                     # An unknown connector interval cannot establish source provenance.
+                    # If the identity is also unknown, do not attach it to a later ID.
+                    self.pending_txs[i].add(None)
                     self.lost[i]=True
                 if prior.status=='Charging' and dt<=MAX_GAP:
                     if len(self.pending[i])>MAX_PENDING:
@@ -371,34 +399,104 @@ class Engine:
                     continue
                 self._fill_opening(i,b.register-d['reg'],snap.at)
                 d['reg']=b.register;d['bootstrap_pending']=False;d['reg_low']=False
-                self.pending[i]=[];self.lost[i]=False;self.unavailable[i]=False
+                self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=False;self.unavailable[i]=False
                 self.dirty=True
                 continue
             if d['reg'] is None:
                 d['reg']=b.register;self.dirty=True
-                self.pending[i]=[];self.lost[i]=False
+                self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=False
             else:
                 delta=b.register-d['reg']
                 if delta>EPS:
                     if d.get('reg_low',False): self.lost[i]=True
                     self._allocate_delta(i,delta,snap)
                     d['reg']=b.register;d['reg_low']=False;self.dirty=True
-                    self.pending[i]=[];self.lost[i]=False
+                    self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=False
                 elif delta < -EPS:
                     # Retain the high-water mark to reject stale/reordered meter values.
                     if not d.get('reg_low',False):
                         d['resets']+=1;d['reg_low']=True;self.dirty=True
-                    self.pending[i]=[];self.lost[i]=True
+                    self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=True
                 elif d.get('reg_low',False):
                     d['reg_low']=False;self.dirty=True
-                    self.pending[i]=[];self.lost[i]=True
-                elif b.status in INACTIVE and not self.pending[i] and self.unavailable[i]:
+                    self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=True
+                elif b.status in INACTIVE and not self.pending[i] and not (self.pending_txs[i]-{None}) and self.unavailable[i]:
                     # Recovery with no register advancement and no observed charge.
-                    self.pending[i]=[];self.lost[i]=False
-                elif b.status in INACTIVE and not self.pending[i] and prev and prev.boxes[i].status in INACTIVE:
-                    self.lost[i]=False
+                    self.pending[i]=[];self.pending_txs[i].clear();self.lost[i]=False
+                elif b.status in INACTIVE and not self.pending[i] and not (self.pending_txs[i]-{None}) and prev and prev.boxes[i].status in INACTIVE:
+                    self.pending_txs[i].clear();self.lost[i]=False
             self.unavailable[i]=False
         self.prev=snap
+
+    def historical_session(self,i,cloud_kwh):
+        """Only an untouched seed and an exact last-day match may supply an estimate.
+        The cloud measurement identifies the energy, not its source. Never book it."""
+        d=self.state['boxes'][BOXES[i]]; seed=self.state.get('seed')
+        b=self.prev.boxes[i] if self.prev else None
+        if (not seed or not b or b.status not in FINISHED or b.tx or d['tx']
+                or d.get('bootstrap_pending') or d.get('reg_low')
+                or d.get('bridge_kwh',0)>EPS or tsum(d['lifetime'])>EPS
+                or num(cloud_kwh) is None or cloud_kwh<=EPS or b.register is None):
+            return None
+        hist=seed['boxes'][BOXES[i]]
+        if (d['reg'] is None or abs(d['reg']-hist['register_at_cutoff_kwh'])>SESSION_EPS
+                or abs(b.register-d['reg'])>SESSION_EPS or not hist['days']):
+            return None
+        last=hist['days'][max(hist['days'])]
+        if abs(tsum(last)-cloud_kwh)>SESSION_EPS:return None
+        return rounded(last)
+
+    def set_historical_session_dates(self,i,register_kwh,session_kwh,start,end):
+        # Manual evidence from a portal export; metadata only, no energy mutations.
+        if self.historical_session(i,session_kwh) is None:
+            raise ValueError('Historical last-session identity not confirmed')
+        d=self.state['boxes'][BOXES[i]]
+        if num(register_kwh) is None or abs(d['reg']-register_kwh)>SESSION_EPS:
+            raise ValueError('Register no longer matches')
+        begin,finish=(datetime.fromisoformat(x) for x in (start,end))
+        if begin.tzinfo is None or finish.tzinfo is None:
+            raise ValueError('Explicit time zone required')
+        last_day=max(self.state['seed']['boxes'][BOXES[i]]['days'])
+        cutoff=datetime.fromisoformat(self.state['seed']['cutoff_utc'])
+        if not begin<finish<=cutoff or finish.astimezone(self.tz).date().isoformat()!=last_day:
+            raise ValueError('Dates do not match historical last day/cutoff')
+        dates={'start':begin.timestamp(),'end':finish.timestamp(),'kwh':session_kwh,'register':register_kwh}
+        if d.get('historical_session_dates')==dates:return False
+        d['historical_session_dates']=dates;self.dirty=True
+        return True
+
+    def reconcile_last_session_grid(self,i,b,expected_tx,register_kwh,session_kwh,day,price):
+        """Explicit, guarded repair of the sole post-import session's unassigned delta.
+        A caller must independently verify the source and tariff for the given day.
+        Moves existing unknown energy, never increases register totals or edits seed."""
+        d=self.state['boxes'][BOXES[i]];seed=self.state.get('seed')
+        same=lambda a,z: a is not None and z is not None and abs(a-z)<=SESSION_EPS
+        if (not seed or not txid(expected_tx) or d['tx']!=expected_tx
+                or b.status not in FINISHED or (b.tx and b.tx!=expected_tx)
+                or d.get('bootstrap_pending') or d.get('reg_low')
+                or not same(d['reg'],register_kwh) or not same(b.register,register_kwh)
+                or not same(b.session,session_kwh) or not tariff(price,'EUR')
+                or num(session_kwh) is None or session_kwh<=EPS):
+            raise ValueError('Session/register/status/price no longer matches verified evidence')
+        if date.fromisoformat(day).isoformat()!=day:raise ValueError('Invalid day')
+        opening=seed['boxes'][BOXES[i]]['register_at_cutoff_kwh']+d.get('bridge_kwh',0)
+        if (d.get('opening_unknown_kwh',0)>EPS or not same(register_kwh-opening,session_kwh)
+                or not same(tsum(d['lifetime'])-d.get('bridge_kwh',0),session_kwh)):
+            raise ValueError('Repair requires the sole post-import session')
+        gap=session_kwh-tsum(d['session'])
+        if abs(gap)<=SESSION_EPS:return False  # idempotent
+        target=d['days'].get(day)
+        if (gap<=0 or not target or d['session']['unknown']>EPS
+                or not same(d['lifetime']['unknown'],gap)
+                or not same(target['unknown'],gap)):
+            raise ValueError('Unassigned delta or day is not unique')
+        amount=d['lifetime']['unknown']
+        if abs(target['unknown']-amount)>EPS:raise ValueError('Day and lifetime unknown differ')
+        for bucket_ in (target,d['lifetime']):
+            bucket_['unknown']=0.;bucket_['grid']+=amount;bucket_['cost']+=amount*price
+        add(d['session'],(amount,0.,0.,0.),amount*price)
+        self.revision[i]+=1;self._period_cache.pop(i,None);self.dirty=True
+        return True
 
     def _periods(self,i,today):
         name=BOXES[i]; d=self.state['boxes'][name]
@@ -444,7 +542,8 @@ class Engine:
                 'house_grid_kw':None if s.grid is None or s.boxes[i].status!='Charging' else round(s.grid,3),
                 'grid_source':s.grid_source if s.boxes[i].status=='Charging' else 'idle','price_eur_kwh':round(self.state['price'],4),
                 'price_source':self.price_source,'started':self.state['started'],
-                'session_tx':d['tx'],'session':rounded(d['session']),'week':week,
+                'session_tx':d['tx'],'session_start':d.get('session_start'),'session_end':d.get('session_end'),
+                'session':rounded(d['session']),'week':week,
                 'month':month,'lifetime':life,'register_resets':d['resets'],'register_anomaly':d.get('reg_low',False),
                 'historical_seed_id':seed['seed_id'] if seed else None,
                 'historical_cutoff':seed['cutoff_utc'] if seed else None,

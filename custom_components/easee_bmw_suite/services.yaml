@@ -20,3 +20,81 @@ manual_stop:
           options:
             - oben
             - unten
+reconcile_last_session_grid:
+  name: Verifizierten Session-Rest dem Netz zuordnen
+  description: Nur nach unabhängiger Quellenprüfung. Korrigiert ausschließlich den eindeutig unzugeordneten Rest der einzigen Session seit historischem Import. Kein erneutes Buchen, keine Ladebefehle.
+  fields:
+    box:
+      required: true
+      selector:
+        select:
+          options:
+            - oben
+            - unten
+    transaction:
+      required: true
+      selector:
+        text:
+    register_kwh:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 10000000
+          step: 0.001
+          mode: box
+    session_kwh:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 0.001
+          mode: box
+    day:
+      required: true
+      selector:
+        date:
+    price:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 5
+          step: 0.0001
+          mode: box
+set_historical_session_dates:
+  name: Historischen Sessionzeitraum ergänzen
+  description: Ergänzt ausschließlich den verifizierten Zeitraum der letzten historischen Easee-Session (ISO 8601 mit Zeitzone); kein erneutes Buchen.
+  fields:
+    box:
+      required: true
+      selector:
+        select:
+          options:
+            - oben
+            - unten
+    register_kwh:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 10000000
+          step: 0.001
+          mode: box
+    session_kwh:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: 0.001
+          mode: box
+    start:
+      required: true
+      selector:
+        text:
+    end:
+      required: true
+      selector:
+        text:

@@ -15,7 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er
 from .settings import DOMAIN, ENERGY_STORE, ENERGY_SEED, GRID, GRID_FALLBACK, PV, BATTERY, POLICY_DEFAULTS, ENERGY_ENTITIES, remap, mapped_policy, mapped_energy
 from .energy_engine import (BOXES, Box, Snapshot, Engine, fresh_power, energy, tariff,
-                     txid, SOURCE_COALESCE_SECONDS, GRID_MAX_AGE, POWER_MAX_AGE, SOURCE_MAX_AGE)
+                     txid, FINISHED, EPS, SESSION_EPS, tsum, rounded, SOURCE_COALESCE_SECONDS, GRID_MAX_AGE, POWER_MAX_AGE, SOURCE_MAX_AGE)
 
 _LOGGER=logging.getLogger(__name__)
 # Central settings. No changes to the V4.6 authorization automation.
@@ -63,6 +63,7 @@ class Coordinator:
         self.save_count=0
         self.source_event_count=0
         self.lock_ids={b:None for b in BOXES}
+        self.cloud_session_ids={b:None for b in BOXES}
 
     async def start(self):
         data=await self.store.async_load()
@@ -75,6 +76,7 @@ class Coordinator:
         self.engine=Engine(self.hass.config.time_zone,data,seed,datetime.now(timezone.utc).timestamp())
         self.unsub.append(async_track_state_change_event(self.hass,self.critical_ids,self.critical))
         self.unsub.append(async_track_state_change_event(self.hass,self.lock_context_ids,self.lock_context))
+        self.unsub.append(async_track_state_change_event(self.hass,tuple(self.ids[b]['energy_session'] for b in BOXES),self.lock_event))
         self.unsub.append(async_track_time_change(self.hass,self.midnight,hour=0,minute=0,second=0))
         self.start_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,self.on_started)
         self.stop_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,self._stopping)
@@ -134,22 +136,29 @@ class Coordinator:
     @callback
     def _discover_locks(self):
         registry=er.async_get(self.hass)
-        found={}
+        found={};sessions={}
         for box in BOXES:
             pilot=registry.async_get(self.policy['wallboxes'][box]['pilot'])
-            candidates=[]
+            candidates=[];cloud=[]
             if pilot and pilot.device_id:
                 for entry in er.async_entries_for_device(registry,pilot.device_id):
-                    if entry.platform!='easee' or not entry.entity_id.startswith('binary_sensor.'):continue
+                    if entry.platform!='easee' or getattr(entry,'disabled_by',None) is not None:continue
                     s=self.state(entry.entity_id)
+                    if entry.entity_id.startswith('sensor.') and (
+                            getattr(entry,'translation_key',None)=='session_energy'
+                            or entry.entity_id.endswith('_session_energy')):
+                        if (s and s.attributes.get('device_class')=='energy') or (not s and getattr(entry,'translation_key',None)=='session_energy'):
+                            cloud.append(entry.entity_id)
+                    if not entry.entity_id.startswith('binary_sensor.'):continue
                     cls=s.attributes.get('device_class') if s else None
                     if cls=='lock' or (not s and (getattr(entry,'device_class',None) or getattr(entry,'original_device_class',None))=='lock'):
                         candidates.append(entry.entity_id)
             found[box]=candidates[0] if len(candidates)==1 else None
-        if found==self.lock_ids:return
+            sessions[box]=cloud[0] if len(cloud)==1 else None
+        if found==self.lock_ids and sessions==self.cloud_session_ids:return
         if self.lock_unsub:self.lock_unsub()
-        ids=tuple(v for v in set(found.values()) if v)
-        self.lock_ids=found
+        ids=tuple(v for v in set((*found.values(),*sessions.values())) if v)
+        self.lock_ids=found;self.cloud_session_ids=sessions
         self.lock_unsub=async_track_state_change_event(self.hass,ids,self.lock_event) if ids else None
 
     def cable_lock(self,box):
@@ -157,7 +166,74 @@ class Coordinator:
         s=self.state(id) if id else None
         online=self.state(self.policy['wallboxes'][box]['online'])
         if not s or not online or online.state!='on':return None,id
+        # Home Assistant device_class=lock: on means UNLOCKED, off means LOCKED.
+        # Pilot a only describes the vehicle end, not the socket's mechanical lock.
+        if s.attributes.get('device_class')!='lock':return None,id
         return {'off':'locked','on':'unlocked'}.get(s.state),id
+
+    def last_session(self,i):
+        # Presentation fallback only: do not feed a cloud total into the ledger.
+        b=BOXES[i];snap=self.engine.prev
+        status=self.state(self.ids[b]['status_connector'])
+        tx=self.state(self.ids[b]['transaction_id'])
+        if not snap or not status or status.state not in FINISHED or (tx and txid(tx.state)):
+            return None
+        d=self.engine.state['boxes'][b]
+        raw=self.meter(self.ids[b]['energy_session'])
+        if raw is not None and raw>EPS:return None  # OCPP always wins
+        if not self.storage_ok or d.get('reg_low') or d.get('bootstrap_pending'):return None
+        reg=self.meter(self.ids[b]['energy_active_import_register'])
+        if reg is None or d['reg'] is None or abs(reg-d['reg'])>SESSION_EPS:return None
+        if d['tx']:
+            kwh=tsum(d['session'])
+            # Never mix an unverified Easee session with a known OCPP transaction.
+            return {'kwh':round(kwh,8),'source':'ledger','parts':rounded(d['session'])} if kwh>EPS else None
+        online=self.state(self.policy['wallboxes'][b]['online'])
+        if not online or online.state!='on':return None
+        id=self.cloud_session_ids[b]
+        kwh=self.meter(id) if id else None
+        if kwh is None or kwh<=EPS or kwh>reg+SESSION_EPS:return None
+        parts=self.engine.historical_session(i,kwh)
+        result={'kwh':round(kwh,8),'source':'historical' if parts else 'easee','parts':parts,'entity':id}
+        if parts:
+            result['day']=max(self.engine.state['seed']['boxes'][b]['days'])
+            dates=d.get('historical_session_dates')
+            if dates and abs(dates['kwh']-kwh)<=SESSION_EPS and abs(dates['register']-reg)<=SESSION_EPS:
+                result.update(start=dates['start'],end=dates['end'])
+        return result
+
+    async def set_historical_session_dates(self,box,register_kwh,session_kwh,start,end):
+        if self.stopped or not self.storage_ok or self.retry_cancel:
+            raise RuntimeError('Energy ledger is not ready')
+        i=BOXES.index(box)
+        # Recheck the live snapshot and matching Easee measurement, not stale UI data.
+        b=self.snapshot().boxes[i];last=self.last_session(i)
+        if (b.tx or b.status not in FINISHED or b.register is None
+                or abs(b.register-register_kwh)>SESSION_EPS or not last or last['source']!='historical'
+                or abs(last['kwh']-session_kwh)>SESSION_EPS):
+            raise ValueError('Historical last-session evidence no longer matches')
+        changed=self.engine.set_historical_session_dates(i,register_kwh,session_kwh,start,end)
+        if changed:
+            self._request_save()
+            self.publish()
+            if self.writer:await self.writer
+            if not self.storage_ok:raise RuntimeError('Session dates not yet persisted; retry pending')
+        return changed
+
+    async def reconcile_last_session_grid(self,box,transaction,register_kwh,session_kwh,day,price):
+        if self.stopped or not self.storage_ok or self.retry_cancel:
+            raise RuntimeError('Energy ledger is not ready for repair')
+        i=BOXES.index(box)
+        # Snapshot and mutation are synchronous; state changes cannot interleave.
+        changed=self.engine.reconcile_last_session_grid(i,self.snapshot().boxes[i],
+                    transaction,register_kwh,session_kwh,day,price)
+        if changed:
+            self._request_save()
+            self.publish()
+            if self.writer:await self.writer
+            if not self.storage_ok:raise RuntimeError('Ledger repair not yet persisted; retry pending')
+            _LOGGER.info('Verified last-session grid correction saved for %s',box)
+        return changed
 
     def meter(self,id):
         s=self.state(id)
@@ -181,7 +257,8 @@ class Coordinator:
                 if pexp-POWER_MAX_AGE < status.last_changed.timestamp()-SOURCE_COALESCE_SECONDS:
                     power=None;pexp=0.
             boxes.append(Box(st,power,self.meter(ids['energy_active_import_register']),
-                             txid(tx.state) if tx else None,self.meter(ids['energy_session'])))
+                             txid(tx.state) if tx else None,self.meter(ids['energy_session']),
+                             bool(tx and tx.state=='0')))
             exps.append(pexp)
             p=self.state(ids['cost_per_kwh'])
             prices.append(tariff(p.attributes.get('site_costPerKWh',p.state),p.attributes.get('site_currencyId',p.attributes.get('unit_of_measurement'))) if p and p.state not in ('unknown','unavailable') else None)
@@ -318,6 +395,7 @@ class EnergyEntity(SensorEntity):
         a['source_event_count']=self.c.source_event_count
         a['save_count']=self.c.save_count
         a['cable_lock'],a['cable_lock_entity']=self.c.cable_lock(BOXES[self.i])
+        a['last_session_fallback']=self.c.last_session(self.i)
         self._attr_native_value=round(sum(a.get('lifetime',{}).get(k,0) for k in ('grid','pv','battery','unknown')),4)
         self._attr_extra_state_attributes=a
         return a

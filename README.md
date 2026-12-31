@@ -1,4 +1,4 @@
-# Easee BMW Suite – V5.0.1
+# Easee BMW Suite – V5.0.2
 
 Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
@@ -12,6 +12,15 @@ Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, loka
 - `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
 - `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
 - `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Änderungen in V5.0.2
+
+- Verriegelung: HA-Binärsensor der Geräteklasse `lock` hat `off = verriegelt` und `on = entriegelt`. Die vorhandene korrekte Zuordnung bleibt; keine Ableitung aus dem Pilot Mode oder der Einstellung „permanent verriegelt“. Bei falscher Geräteklasse/Offline bleibt der Zustand unbekannt.
+- Session: Die Transaktions-ID bleibt auch bei fehlenden Leistungsdaten oder einem Zeitabstand erhalten, sofern eindeutig beobachtet. Nicht zuordenbare Energie bleibt unbekannt (nicht automatisch Netz); alte verspätete Zählerwerte werden nicht auf eine neue Transaktion übertragen.
+- Letzte Session: OCPP hat Vorrang. Nur im bestätigten Leerlauf ohne aktive Transaktions-ID und bei kohärentem Register kann die Karte auf die letzte Easee-Session oder den erfassten Bilanzstand zurückfallen. Der Easee-Sensor wird am selben registrierten Easee-Gerät entdeckt (kein neues Mapping nötig). Historische Anteile werden nur bei unverändertem historischem Register, fehlender lokaler Session und genau passender letzter historischer Tagesbilanz angezeigt und niemals erneut gebucht. Eine fehlende Zuordnung wird nicht erfunden.
+- Optionaler, rein buchhalterischer Admin-Dienst `easee_bmw_suite.reconcile_last_session_grid`: ausschließlich nach manueller Prüfung historischer Quellen und Preis für den betreffenden Tag. Er verschiebt einen eindeutig fehlenden, bereits in Tages-/Gesamtbilanz gebuchten unbekannten Rest in den Netzanteil der einzigen Session seit Import. Eingaben: box, transaction (String), register_kwh, session_kwh, day (ISO-Datum), price (EUR/kWh). Der Dienst prüft Live-Zähler, Transaktions-ID, Idle-Status, eindeutigen Rest und importierten Stand. Wiederholung desselben erfolgreichen Aufrufs ist wirkungslos; weitere Sessions oder abweichende Werte verhindern eine Korrektur. Kein Hardwarebefehl.
+- Sessionzeitraum: Beginn und Ende in der HA-Zeitzone, aus beobachteten OCPP-Transaktionswechseln persistent gespeichert; für ältere Sessions vorhandene Recorder-Historie ohne zusätzliche Abfrage. Bei fehlenden Zeiten wird nichts erfunden. Der optionale Admin-Dienst `easee_bmw_suite.set_historical_session_dates` ergänzt einen belegten Easee-Portal-Zeitraum (box, register_kwh, session_kwh, start/end im ISO-Format mit Zeitzone); nur bei genau passender historischer Session und Register, ohne erneute Buchung.
+- Keine Änderung am Ladecontroller, keine neuen periodischen Abfragen oder erneuter Historienimport. Cloud-Session- und Sessionzähler-Ereignisse aktualisieren nur die Anzeige. Nach HACS-Update HA neu starten und Browsercache aktualisieren; keine erneute Dashboard-Erzeugung erforderlich.
 
 ## Änderungen in V5.0.1
 

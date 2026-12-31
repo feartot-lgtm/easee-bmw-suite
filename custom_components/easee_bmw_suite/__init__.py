@@ -27,6 +27,33 @@ async def async_setup(hass,config):
     schema=vol.Schema({vol.Required("box"):vol.In(BOXES)})
     for service in ("manual_start","manual_stop"):
         hass.services.async_register(DOMAIN,service,manual,schema=schema)
+    async def repair(call):
+        user=await hass.auth.async_get_user(call.context.user_id) if call.context.user_id else None
+        if not user or not user.is_active or not user.is_admin:
+            raise HomeAssistantError("Nur HA-Administratoren dürfen die Bilanz korrigieren.")
+        bundle=slot.get("bundle")
+        energy=bundle.get("energy") if bundle else None
+        if not energy:raise HomeAssistantError("Energiebilanz nicht geladen")
+        try:
+            if call.service=='set_historical_session_dates':await energy.set_historical_session_dates(**call.data)
+            else:await energy.reconcile_last_session_grid(**call.data)
+        except (RuntimeError,ValueError) as exc:raise HomeAssistantError(str(exc)) from exc
+    # Deliberately explicit, narrow repair; no automatic historical reallocation.
+    hass.services.async_register(DOMAIN,"reconcile_last_session_grid",repair,schema=vol.Schema({
+        vol.Required("box"):vol.In(BOXES),
+        vol.Required("transaction"):str,
+        vol.Required("register_kwh"):vol.Coerce(float),
+        vol.Required("session_kwh"):vol.Coerce(float),
+        vol.Required("day"):str,
+        vol.Required("price"):vol.Coerce(float),
+    }))
+    hass.services.async_register(DOMAIN,"set_historical_session_dates",repair,schema=vol.Schema({
+        vol.Required("box"):vol.In(BOXES),
+        vol.Required("register_kwh"):vol.Coerce(float),
+        vol.Required("session_kwh"):vol.Coerce(float),
+        vol.Required("start"):str,
+        vol.Required("end"):str,
+    }))
     return True
 
 async def async_setup_entry(hass,entry):

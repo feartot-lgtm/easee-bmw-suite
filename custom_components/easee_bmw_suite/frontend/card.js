@@ -149,16 +149,16 @@
         if (tx?.id === r.s) {
           // Dieselbe eindeutige ID kann nach einem kurzen Integrationsausfall
           // oder einer irrtümlichen 0-Meldung wieder erscheinen.
-          tx.end=null;
+          tx.end=null;tx.endObserved=false;
         } else {
           // Positive ID nach 0/anderer ID belegt eine neue Transaktion.
           // Wenn die Historie mit einer laufenden ID beginnt: Start nicht beweisbar.
           const observed = previous === "0" || (validTx(previous) && previous !== r.s) ||
             (tx !== null && tx.id !== r.s);
-          tx={id:r.s,start:observed?r.t:null,end:null};
+          tx={id:r.s,start:observed?r.t:null,end:null,startObserved:previous==="0" || validTx(previous),endObserved:false};
         }
       } else if (r.s === "0" && tx && tx.end === null) {
-        tx.end=r.t;
+        tx.end=r.t;tx.endObserved=previous===tx.id;
       }
       previous=r.s;
     }
@@ -287,7 +287,8 @@
           #bmw-lock-box[hidden] {display:none;}
           @container (max-width:235px) {.locks{grid-template-columns:1fr;gap:4px;}}
           .house b {color:var(--primary-text-color);font-weight:650;}
-          .coverage:empty {display:none;}
+          .coverage:empty,.session-dates:empty {display:none;}
+          .session-dates {font-size:12px;line-height:1.4;margin-top:3px;color:var(--primary-text-color);overflow-wrap:anywhere;}
           .coverage {font-size:11px;line-height:1.3;margin-top:4px;overflow-wrap:anywhere;}
           .cost {font-size:12px;color:var(--secondary-text-color);font-weight:600;white-space:nowrap;}
           .session {font-size:clamp(13px,4.6cqi,19px);}
@@ -321,6 +322,7 @@
             <div><div class="label" title="Nur OCPP-Status Charging in dieser Transaktion">Ladedauer</div><div class="session" id="duration">—</div></div>
             <div><div class="label" title="Zeit seit erkanntem Anschluss des Fahrzeugs (Easee Pilot Mode)">Angeschlossen</div><div class="session" id="connected">—</div></div>
           </div>
+          <div class="session-dates" id="session-dates"></div>
           <div id="session-split"></div><div class="coverage" id="session-coverage"></div>
           <div class="line"></div>
           <div class="periods energy-periods">
@@ -445,26 +447,40 @@
       const sessionWh = reading(s[c.session_entity], "Wh");
       this._el("session-label").textContent = active.has(mode) ? "Aktuelle Session" :
         mode === "Preparing" ? "Session (wartet)" : "Letzte Session";
-      const sessionTotal=mode!=="Preparing"&&sessionWh!==null?sessionWh/1000:null;
-      this._el("session").textContent=sessionTotal===null?"— kWh":oneDecimal.format(sessionTotal)+" kWh";
       const tx=s[c.transaction_entity]?.state;
-      const sessionValid=att && att.session_tx && (!validTx(tx)||att.session_tx===tx);
+      const fallback=att?.last_session_fallback;
+      const fallbackReg=reading(s[c.energy_entity],"Wh");
+      // Cloud/ledger fallback is strictly for the idle box and never for a new
+      // transaction, a backend fault, or a stale/disconnected browser.
+      const useFallback=this._hass?.connection?.connected!==false && historicalIdle.has(mode)
+        && !validTx(tx) && att?.live_status===mode && att.storage_ok===true
+        && att.register_anomaly===false && att.bootstrap_pending===false
+        && fallbackReg!==null && number(att.register_kwh)!==null && Math.abs(fallbackReg/1000-att.register_kwh)<0.0005
+        && (sessionWh===null || sessionWh===0)
+        && ["historical","easee","ledger"].includes(fallback?.source)
+        && number(fallback.kwh)!==null && fallback.kwh>0;
+      const sessionTotal=mode==="Preparing"?null:useFallback?Number(fallback.kwh):sessionWh===null?null:sessionWh/1000;
+      this._el("session").textContent=sessionTotal===null?"— kWh":
+        (useFallback&&fallback.source==="ledger"?"≥ ":"")+oneDecimal.format(sessionTotal)+" kWh";
+      const sessionValid=att && att.session_tx && (validTx(tx)?String(att.session_tx)===String(tx):historicalIdle.has(mode));
       const historic=historicalSession(c,s,att,mode,sessionTotal,tx,this._hass?.connection?.connected!==false);
-      const sessionParts=historic?.parts??(sessionValid?partsOf(att.session):null);
+      const sessionParts=historic?.parts??(useFallback?partsOf(fallback.parts):sessionValid?partsOf(att.session):null);
       const observed=sessionParts?.reduce((a,b)=>a+b,0)??0;
-      const cost=historic?.cost??(sessionValid?number(att.session?.cost):null);
+      const cost=historic?.cost??(useFallback?number(fallback.parts?.cost):sessionValid?number(att.session?.cost):null);
       const coherent=sessionTotal!==null && sessionParts && observed<=sessionTotal+0.011;
-      const complete=coherent && Math.abs(sessionTotal-observed)<=0.005 && sessionParts[3]<0.001;
+      const complete=coherent && Math.abs(sessionTotal-observed)<=0.005 && sessionParts[3]<0.001 && !(useFallback&&fallback.source==="ledger");
       this._el("session-cost").textContent=coherent&&observed>0&&cost!==null&&(cost>0||complete)?`(${complete?"":"≥ "}${euros(cost)})`:"(— €)";
       const shownSession=coherent?sessionParts.map((x,i)=>i===3?x+Math.max(0,sessionTotal-observed):x):sessionTotal!==null&&sessionTotal>0?[0,0,0,sessionTotal]:null;
       this._el("session-split").innerHTML=att&&shownSession&&sessionTotal>0?energyBar(shownSession):"";
-      const estimateTitle=historic?"Letzte Session laut Easee-/OCPP-Export; Netzanteil historisch geschätzt. Bereits in der Energiebilanz enthalten.":"";
+      const estimateTitle=historic?"Letzte Session laut Easee-/OCPP-Export; Netzanteil historisch geschätzt. Bereits in der Energiebilanz enthalten.":
+        useFallback?({historical:"Easee-Session und passender letzter historischer Tag; Aufteilung geschätzt, bereits in der Bilanz enthalten.",
+          easee:"Letzte von Easee gemeldete Session; Quelle und Kosten nicht belegt.",
+          ledger:"Letzter dauerhaft erfasster Bilanzstand; OCPP-Sessionzähler nicht verfügbar."}[fallback.source]):"";
       for (const id of ["session","session-cost","session-split"]) this._el(id).title=estimateTitle;
       this._el("session-coverage").textContent=!att?"Energieaufteilung nicht verfügbar":att.storage_ok===false?"Speicherfehler – Werte noch nicht dauerhaft gespeichert":att.register_anomaly?"Zählerstand rückläufig – Zuordnung pausiert":
-        coherent&&observed>0?(!complete?`Erfasst ${oneDecimal.format(observed)} von ${oneDecimal.format(sessionTotal)} kWh · grau: unbekannt`:""):
-        "";
+        coherent&&observed>0&&!complete&&!useFallback?`Erfasst ${oneDecimal.format(observed)} von ${oneDecimal.format(sessionTotal)} kWh · grau: unbekannt`:"";
 
-      this._renderTimes(mode);
+      this._renderTimes(mode,att,sessionTotal,useFallback?fallback:null);
       const totalWh=reading(s[c.energy_entity],"Wh");
 
 
@@ -596,15 +612,46 @@
         }
       }
     }
-    _renderTimes(mode) {
+    _renderTimes(mode,att,sessionTotal,fallback) {
       const now=Date.now(), c=this._config, states=this._hass?.states??{};
-      const elapsed=this._el("duration"), plug=this._el("connected");
+      const elapsed=this._el("duration"), plug=this._el("connected"), dates=this._el("session-dates");
+      const tz=this._hass?.config?.time_zone;
+      const dateText=t=>{
+        const fmt=new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:tz});
+        return fmt.format(new Date(t))+" Uhr";
+      };
+      const timestamp=v=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v*1000<=now?v*1000:null;
+      const display=(start,end)=>{
+        if(start!==null&&end!==null&&end<start)return false;
+        if(start===null&&end===null)return false;
+        dates.textContent=[start===null?"":("Beginn: "+dateText(start)),end===null?"":("Ende: "+dateText(end))].filter(Boolean).join(" · ");
+        dates.title="Zeitzone von Home Assistant; Sessionzeitraum, nicht reine aktive Ladezeit.";
+        return true;
+      };
+      const actual=states[c.transaction_entity]?.state;
+      const validView=this._hass?.connection?.connected!==false&&!document.hidden&&mode!=="Preparing"&&knownStatus.has(mode)
+        && (sessionTotal>0 || (active.has(mode)&&validTx(actual)))
+        && (!att || att.storage_ok!==false);
+      const matching=validView&&att?.storage_ok===true&&att.session_tx&&att.live_status===mode&&(
+        validTx(actual)?String(att.session_tx)===String(actual):historicalIdle.has(mode))&&(!fallback||fallback.source==="ledger");
+
       const key=[Math.floor(now/10_000),mode,document.hidden,
         this._hass?.connection?.connected===false,
-        ...this._historyIds().map(id=>states[id]?.state)].join("|");
+        ...this._historyIds().map(id=>states[id]?.state),sessionTotal,att?.storage_ok,att?.live_status,att?.session_tx,att?.session_start,att?.session_end,
+        fallback?.source,fallback?.day,fallback?.start,fallback?.end,tz].join("|");
       if (this._timeCache?.key===key && this._timeCache.history===this._history) return;
       this._timeCache={key,history:this._history};
-      elapsed.textContent="—";plug.textContent="—";
+      elapsed.textContent="—";plug.textContent="—";dates.textContent="";dates.title="";
+      if(validView){
+        if(fallback?.source==="historical"){
+          if(!display(timestamp(fallback.start),timestamp(fallback.end))&&/^\d{4}-\d{2}-\d{2}$/.test(fallback.day??"")){
+            dates.textContent="Letzter Ladetag: "+fallback.day.split("-").reverse().join(".");
+            dates.title="Historische Tagesbilanz; keine verifizierte Uhrzeit verfügbar.";
+          }
+        }else if(matching){
+          display(timestamp(att.session_start),historicalIdle.has(mode)&&!validTx(actual)?timestamp(att.session_end):null);
+        }
+      }
       elapsed.title="Keine vollständige OCPP-Transaktionshistorie verfügbar";
       plug.title="Kein sicher beobachteter Anschluss im Easee-Pilot-Mode-Verlauf";
       if (!this._history || document.hidden || this._hass?.connection?.connected===false) return;
@@ -626,7 +673,14 @@
       if (!validTx(actualId) && actualId!=="0") return;
       if (actualId==="0" && mode==="Charging") return; // ID noch nicht bestätigt
       const tx=transaction(ids);
-      if (!tx || tx.start===null) return;
+      if (!tx) return;
+      if(validView&&(!fallback||fallback.source==="ledger")&&(!att?.session_tx||String(att.session_tx)===tx.id)){
+        const start=(matching?timestamp(att.session_start):null)??(tx.startObserved?tx.start:null);
+        const end=historicalIdle.has(mode)&&actualId==="0"?
+          ((matching?timestamp(att.session_end):null)??(tx.endObserved?tx.end:null)):null;
+        display(start,end);
+      }
+      if(tx.start===null)return;
       // Eine beendete Transaktion darf bei nachfolgendem Fahrzeug-/Wallbox-
       // Pausenstatus sichtbar bleiben, aber nicht als neue Session erscheinen.
       if (actualId==="0" && active.has(mode) && tx.end!==null &&

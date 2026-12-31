@@ -34,7 +34,7 @@ function change(b,field,s,m){push(configs[b][field],s,at(m));}
 function state(id,s,unit){push(id,s,now,unit);}
 function time(m){now=at(m);}
 let calls=[],failHistory=false,delayed=null;
-const hass={states,connection:{connected:true},callWS:async req=>{
+const hass={states,config:{time_zone:"Europe/Berlin"},connection:{connected:true},callWS:async req=>{
   calls.push(req);
   if(req.type==="history/history_during_period"){
     if(failHistory)throw Error("history down");
@@ -88,6 +88,7 @@ function fixtures(b){
   change("oben","pilot_entity","b",52);
   time(52);await create("oben");await create("unten");
   expect("oben","35 min","52 min");expect("unten","—","—");
+  eq(val("oben","session-dates"),"Beginn: 29.12.2026, 13:02 Uhr");
   eq(val("oben","total"),"1.010 kWh");eq(val("oben","week"),"40 kWh");
   eq(val("oben","month"),"48 kWh");eq(val("oben","session"),"4,3 kWh");
   eq(val("oben","status"),"Pause durch Fahrzeug");eq(val("oben","soc"),"97 %");eq(val("oben","target"),"/ 85 %");
@@ -111,6 +112,7 @@ function fixtures(b){
   change("oben","status_entity","Unavailable",m+20);
   change("oben","pilot_entity","b",m+20);update();
   time(m+22);render();expect("oben","45 min","2 T 03 h");
+  eq(val("oben","session-dates"),"Beginn: 29.12.2026, 13:02 Uhr · Ende: 31.12.2026, 16:37 Uhr");
   // New transaction while cable remains: time resets, cable duration persists.
   change("oben","transaction_entity","23456",m+22);
   change("oben","status_entity","Charging",m+22);update();
@@ -359,5 +361,49 @@ function fixtures(b){
   eq(cards.oben._el("session-split").innerHTML.includes("width:100%;background:#56bd77"),true);
   state(configs.oben.transaction_entity,"0");update();eq(val("oben","session-cost"),"(0,18 €)");
   h.attributes.storage_ok=false;update();eq(val("oben","session-coverage").includes("Speicherfehler"),true);
+  // Easee fallback: matching imported last day, read-only even across card restart.
+  const lower=states[configs.unten.attribution_entity]={state:"40",attributes:{
+    energy_mode:"ledger_v2",live_status:"Unavailable",storage_ok:true,
+    register_anomaly:false,bootstrap_pending:false,register_kwh:40,
+    last_session_fallback:{source:"historical",day:"2026-12-27",kwh:3.25,parts:{grid:3.25,pv:0,battery:0,unknown:0,cost:1.30}}}};
+  state(configs.unten.status_entity,"Unavailable");
+  state(configs.unten.transaction_entity,"unknown");
+  state(configs.unten.energy_entity,40,"kWh");
+  state(configs.unten.session_entity,"unknown","kWh");update();
+  eq(val("unten","session"),"3,3 kWh");eq(val("unten","session-cost"),"(1,30 €)");
+  eq(cards.unten._el("session").title.includes("geschätzt"),true);
+  eq(val("unten","session-dates"),"Letzter Ladetag: 27.12.2026");
+  lower.attributes.last_session_fallback.start=Date.parse("2026-12-26T22:00:00+01:00")/1000;
+  lower.attributes.last_session_fallback.end=Date.parse("2026-12-27T07:15:00+01:00")/1000;
+  update();eq(val("unten","session-dates"),"Beginn: 26.12.2026, 22:00 Uhr · Ende: 27.12.2026, 07:15 Uhr");
+  const old=JSON.stringify(lower.attributes);
+  cards.unten.disconnectedCallback();await create("unten");
+  eq(JSON.stringify(lower.attributes),old);eq(val("unten","session"),"3,3 kWh");
+  eq(val("unten","session-dates"),"Beginn: 26.12.2026, 22:00 Uhr · Ende: 27.12.2026, 07:15 Uhr");
+  // No stale fallback after register advances, during new transaction, or in cloud/HA outage.
+  state(configs.unten.energy_entity,40.01,"kWh");update();eq(val("unten","session"),"— kWh");eq(val("unten","session-dates"),"");
+  state(configs.unten.energy_entity,40,"kWh");
+  state(configs.unten.transaction_entity,"20");update();eq(val("unten","session"),"— kWh");
+  state(configs.unten.transaction_entity,"0");
+  state(configs.unten.status_entity,"Preparing");update();eq(val("unten","session"),"— kWh");
+  state(configs.unten.status_entity,"Charging");update();eq(val("unten","session"),"— kWh");
+  state(configs.unten.status_entity,"Unavailable");update();eq(val("unten","session"),"3,3 kWh");
+  hass.connection.connected=false;update();eq(val("unten","session"),"— kWh");
+  hass.connection.connected=true;
+  // Valid OCPP always wins over a cloud value; unknown origin can't imply free charging.
+  state(configs.unten.session_entity,2.1,"kWh");update();eq(val("unten","session"),"2,1 kWh");
+  eq(val("unten","session-cost"),"(— €)");
+  state(configs.unten.session_entity,"unknown","kWh");
+  lower.attributes.last_session_fallback={source:"easee",kwh:3.25,parts:null};update();
+  eq(val("unten","session"),"3,3 kWh");eq(val("unten","session-cost"),"(— €)");
+  lower.attributes.last_session_fallback={source:"ledger",kwh:2.1,parts:{grid:2.1,pv:0,battery:0,unknown:0,cost:.84}};update();
+  eq(val("unten","session"),"≥ 2,1 kWh");eq(val("unten","session-cost"),"(≥ 0,84 €)");
+  lower.attributes.storage_ok=false;update();eq(val("unten","session"),"— kWh");
+  // Stored timestamps work even if recorder is unavailable or has purged a session.
+  lower.attributes.storage_ok=true;lower.attributes.session_tx="90909";lower.attributes.session_start=at(-30)/1000;lower.attributes.session_end=at(-10)/1000;
+  lower.attributes.last_session_fallback=null;state(configs.unten.session_entity,2.1,"kWh");
+  cards.unten._history=null;update();
+  eq(val("unten","session-dates"),"Beginn: 29.12.2026, 12:30 Uhr · Ende: 29.12.2026, 12:50 Uhr");
+  state(configs.unten.transaction_entity,"90910");update();eq(val("unten","session-dates"),"");
   console.log(checks+" assertions passed (mocked HA histories, pause/resume, 2 days, race, reconnect, energy and lock)");
 })().catch(err=>{console.error(err);process.exit(1)});

@@ -1,6 +1,6 @@
 """Generic entity defaults; local entity mapping stays outside the HACS-managed directory."""
 DOMAIN = "easee_bmw_suite"
-VERSION = "5.0.1"
+VERSION = "5.0.2"
 LEGACY_DOMAIN = "easee_energy_attribution"
 LEGACY_STORE = "easee_energy_attribution.ledger"
 LEGACY_HELPER = "input_text.example_legacy_state"
