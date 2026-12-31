@@ -1,4 +1,4 @@
-# Easee BMW Suite – V5.0.0-beta.2
+# Easee BMW Suite – V5.0.1
 
 Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
@@ -12,6 +12,14 @@ Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, loka
 - `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
 - `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
 - `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Änderungen in V5.0.1
+
+- Bei fehlender OCPP-Bestätigung wird nach 5 s einmal pro ausstehendem Befehl eine gezielte, lesende `StatusNotification` via `ocpp.trigger_custom_message` angefordert. Keine Abfrage im stabilen Leerlauf, in einer stabilen Ladesitzung oder bei unbekanntem OCPP-Zustand. `Accepted` gilt nicht als Zustandsbestätigung; ausschließlich beobachtete OCPP-Zustandswechsel können die Befehlssperre aufheben.
+- Bei bereits überfälligem AUS/Stop (etwa nach Neustart oder Wiederverbindung) erhält die Statusabfrage bis zu 8 s Gelegenheit zur Bestätigung, bevor derselbe negative Befehl erneut gesendet wird. Die reguläre 30-s-Wiederholgrenze bleibt bestehen. Neue Stop-/manuelle Anforderungen, positive Timeout-Fences und die andere Wallbox werden nicht durch die Statusabfrage blockiert. Der Abfrage-RPC läuft getrennt und hat ein 5-s-Zeitlimit. Keine blinde Wiederholung positiver Befehle.
+- Diagnoseattribute `status_query_count` und `status_query_error_count`; keine zusätzliche periodische Bilanzberechnung, keine Veränderung von Store-Format, Daten, lokaler Konfiguration oder Dashboard-Templates.
+- HA-Start-/Stop-Listener werden nach einmaligem Auslösen nicht doppelt abgemeldet; neu eingeführte Abfragetasks werden beim Entladen beendet.
+- Bestehende Installation: In HACS die neue Version bzw. den aktuellen Stand des Standardbranches installieren, dann HA bei abgesteckten Fahrzeugen neu starten. Kein erneuter Import oder Setup-Skript erforderlich. Diese Fehlerkorrektur ist softwaregetestet; der reale Gerätetest steht noch aus.
 
 ## Änderungen in beta.2
 

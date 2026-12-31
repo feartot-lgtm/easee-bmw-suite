@@ -10,6 +10,10 @@ from .settings import BOXES
 _LOGGER=logging.getLogger(__name__)
 MAX_EVENTS=512
 OCPP_RPC_TIMEOUT_SECONDS=10
+STATUS_QUERY_DELAY_SECONDS=5
+STATUS_QUERY_TIMEOUT_SECONDS=5
+STATUS_QUERY_GRACE_SECONDS=8
+PENDING_RPC_COMMANDS=("w","s","d","f","x","y")
 
 def source_map(cfg):
     ids={cfg["bmw_cable"]:"bmw",cfg["bmw_tracker"]:"location"}
@@ -23,7 +27,7 @@ def closed(states,cfg):
 
 class Controller:
     """Injected clock, state reader, save, command and wake scheduler allow real tests."""
-    def __init__(self,options,read,save,send,can_send,schedule,publish,clock=time.time,policy=None):
+    def __init__(self,options,read,save,send,can_send,schedule,publish,clock=time.time,policy=None,status_query=None):
         self.policy=policy or Policy(options)
         self.active=options["mode"]=="active"
         self.initialized=False
@@ -33,6 +37,10 @@ class Controller:
         self.stopped=False;self.storage_ok=True;self.fault="";self.inhibited=""
         self.last_plan="–";self.events=0;self.timers=0;self.writes=0;self.commands=0
         self.task=None;self.timer_cancel=None;self._button_stamp=0
+        # A read-only probe is scoped to one durable command generation. It
+        # never alters evidence, authorizations, or the ledger.
+        self.status_query=status_query
+        self.probes={};self.probe_tasks=set();self.status_queries=0;self.status_query_errors=0
 
     def snapshot(self):
         return States({**self.read(),**self.buttons})
@@ -78,6 +86,60 @@ class Controller:
             self.writes+=1
         self.memory=value
 
+    def pending_probes(self,now):
+        if not self.status_query or not self.active or self.stopped or self.fault or not self.can_send():
+            return {}
+        p=parse(self.memory);s=self.snapshot();cfg=self.policy.cfg
+        result={}
+        for b,w in cfg["wallboxes"].items():
+            c=p["command_"+b];at=p["command_at_"+b]
+            if c not in PENDING_RPC_COMMANDS:continue
+            if (s(w["status"]) not in cfg["nonactive_statuses"]+cfg["active_statuses"] or
+                s(w["availability"]) not in cfg["known_switch_states"] or
+                s(w["control"]) not in cfg["known_switch_states"]):continue
+            result[b]=((c,at),at/1000+STATUS_QUERY_DELAY_SECONDS)
+        return result
+
+    def retry_hold(self,now):
+        # On restart/reconnect an old negative command may already be overdue.
+        # Give its status query one bounded chance before another identical
+        # RPC. Never hold a new stop, a manual action, or a positive timeout fence.
+        return [b for b,(generation,due) in self.pending_probes(now).items()
+                if generation[0] in ("d","f","x","y") and now>=due and
+                (b not in self.probes or self.probes[b][0]!=generation or now<self.probes[b][1])]
+
+    def launch_probes(self):
+        now=self.clock()
+        p=parse(self.memory)
+        for b,entry in list(self.probes.items()):
+            if entry[0]!=(p["command_"+b],p["command_at_"+b]):
+                self.probes.pop(b)
+                if not entry[2].done():entry[2].cancel()
+        for b,(generation,due) in self.pending_probes(now).items():
+            if now<due or b in self.probes:continue
+            task=asyncio.create_task(self.query_status(b,generation))
+            self.probes[b]=(generation,now+STATUS_QUERY_GRACE_SECONDS,task)
+            self.probe_tasks.add(task);task.add_done_callback(self.probe_tasks.discard)
+
+    async def query_status(self,box,generation):
+        # Separate task: a read-only RPC must not block the manual dispatcher.
+        p=parse(self.memory)
+        if self.stopped or self.fault or not self.can_send() or (p["command_"+box],p["command_at_"+box])!=generation:return
+        self.status_queries+=1
+        try:
+            async with asyncio.timeout(STATUS_QUERY_TIMEOUT_SECONDS):
+                if await self.status_query(box) is False:
+                    self.status_query_errors+=1
+        except Exception as exc:
+            self.status_query_errors+=1
+            _LOGGER.warning("OCPP status query failed for %s: %s",box,exc)
+        finally:
+            # Accepted is NOT confirmation. Only re-evaluate actual HA states.
+            # Ignore a completion that belongs to a replaced generation.
+            p=parse(self.memory)
+            if not self.stopped and not self.fault and (p["command_"+box],p["command_at_"+box])==generation:
+                self.enqueue(Event("tick"))
+
     async def drain(self):
         try:
             while self.queue and not self.stopped and not self.fault:
@@ -87,7 +149,7 @@ class Controller:
                 if self._button_stamp>int(now*1000):
                     await asyncio.sleep(min(0.01,(self._button_stamp/1000-now)+0.001))
                     now=self.clock()
-                d=self.policy.decide(self.snapshot(),self.memory,event,now)
+                d=self.policy.decide(self.snapshot(),self.memory,event,now,retry_hold=self.retry_hold(now))
                 await self.persist(d["memory"])
                 if d["cmd"]=="-":
                     self.last_plan="–"
@@ -113,6 +175,7 @@ class Controller:
                                 await self.persist(d["memory"])
                 if event.source=="reset":self.initialized=True
                 self.inhibited="" if not self.active or self.can_send() else "legacy_controller_not_off"
+                self.launch_probes()
                 self.publish()
         except Exception:
             self.fault=self.fault or "controller_failure"
@@ -158,7 +221,9 @@ class Controller:
                 (c in ("x","y") and stop_requested and ctl in cfg["known_switch_states"] and
                  (status in cfg["active_statuses"] or ctl=="on"))):
                 retry=sent+cfg["ocpp_confirmation_timeout_seconds"]
-                due.append(retry if retry>now else now+5)
+                entry=self.probes.get(b)
+                hold=entry[1] if entry and entry[0]==(c,p["command_at_"+b]) else 0
+                due.append(max(retry,hold) if max(retry,hold)>now else now+5)
             if c=="q" and is_closed:due.append(max(now+0.05,sent+5))
             if c=="q" and not is_closed and local_ok:due.append(now+5)
             if c=="-" and p["stop_bits"] & (1 if b=="oben" else 2) and (local_ok or ctl=="on"):due.append(now+5)
@@ -177,6 +242,14 @@ class Controller:
         # command was confirmed; other state events normally do this immediately.
         if self.last_plan!="–" and self.active and self.can_send() and (not busy or (p["manual_target"] in BOXES and p["command_"+p["manual_target"]]=="-")):
             due.append(now+5)
+        for b,(generation,probe_due) in self.pending_probes(now).items():
+            entry=self.probes.get(b)
+            if not entry or entry[0]!=generation:due.append(max(now+0.05,probe_due))
+            elif entry[1]>now and generation[0] in ("d","f","x","y"):
+                # The grace deadline matters only when a retry would otherwise
+                # already be due; no extra timer if normal 30 s timeout is later.
+                retry=generation[1]/1000+cfg["ocpp_confirmation_timeout_seconds"]
+                if retry<entry[1]:due.append(entry[1])
         if not due:return
         delay=max(0.05,min(due)-now)
         self.timer_cancel=self.schedule(delay,self.timer)
@@ -189,13 +262,17 @@ class Controller:
         if self.timer_cancel:self.timer_cancel();self.timer_cancel=None
         self.queue.clear()
         if self.task:await self.task
+        for task in self.probe_tasks:task.cancel()
+        if self.probe_tasks:await asyncio.gather(*self.probe_tasks,return_exceptions=True)
+        self.probes.clear()
 
     def view(self):
         p=parse(self.memory)
         return {**p,"mode":"active" if self.active else "shadow","storage_ok":self.storage_ok,
                 "fault":self.fault or None,"inhibited":self.inhibited or None,"last_plan":self.last_plan,
                 "event_count":self.events,"timer_count":self.timers,"write_count":self.writes,
-                "command_count":self.commands,"timer_armed":self.timer_cancel is not None,
+                "command_count":self.commands,"status_query_count":self.status_queries,
+                "status_query_error_count":self.status_query_errors,"timer_armed":self.timer_cancel is not None,
                 "initial_match_seconds":self.policy.cfg["initial_match_seconds"],
                 "replug_window_seconds":self.policy.cfg["replug_window_seconds"],
                 "manual_request_timeout_seconds":self.policy.cfg["manual_request_timeout_seconds"]}

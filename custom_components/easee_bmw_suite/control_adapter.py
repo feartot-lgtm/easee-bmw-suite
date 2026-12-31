@@ -5,6 +5,7 @@ from homeassistant.core import callback
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP
 from homeassistant.helpers.event import async_track_state_change_event, async_call_later
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers import entity_registry as er
 from .control import Controller, source_map, closed
 from .policy import State, States, Event, parse, BASE
 from .settings import CONTROL_STORE, LEGACY_HELPER, remap
@@ -14,9 +15,10 @@ _LOGGER=logging.getLogger(__name__)
 class ControlAdapter:
     def __init__(self,hass,options,policy=None):
         self.hass=hass;self.options=options;self.entities=[];self.unsub=[]
+        self.start_unsub=None;self.stop_unsub=None
         self.store=Store(hass,1,CONTROL_STORE)
         self.migrated=False;self.started=False;self.error=None;self.stopped=False;self.suspending=False
-        self.core=Controller(options,self.read,self.save,self.send,self.allowed,self.schedule,self.publish,policy=policy)
+        self.core=Controller(options,self.read,self.save,self.send,self.allowed,self.schedule,self.publish,policy=policy,status_query=self.query_status)
         self.sources=source_map(self.core.policy.cfg)
 
     def read(self):
@@ -41,6 +43,35 @@ class ControlAdapter:
         await self.hass.services.async_call("switch","turn_on" if cmd in ("w","s") else "turn_off",
                                             {"entity_id":entity},blocking=True)
 
+    def ocpp_id(self,box):
+        w=self.core.policy.cfg["wallboxes"][box]
+        # OCPP switch unique IDs contain the configured charger ID (cpid),
+        # even if the user renamed the entity. Do not use the cloud device ID.
+        entry=er.async_get(self.hass).async_get(w["availability"])
+        uid=getattr(entry,"unique_id","")
+        if getattr(entry,"platform",None)=="ocpp" and isinstance(uid,str):
+            if uid.startswith("switch.ocpp.") and uid.endswith(".availability"):
+                devid=uid[len("switch.ocpp."):-len(".availability")]
+                if devid and not devid.split(".")[-1].startswith("conn"):return devid
+        # Older OCPP releases: standard flattened entity naming, only if
+        # both mapped entities identify the same charger.
+        av=w["availability"];status=w["status"]
+        if av.startswith("switch.") and av.endswith("_availability"):
+            devid=av[len("switch."):-len("_availability")]
+            if devid and status=="sensor."+devid+"_status_connector":return devid
+        return None
+
+    async def query_status(self,box):
+        if not self.allowed():return False
+        if not self.hass.services.has_service("ocpp","trigger_custom_message"):return False
+        devid=self.ocpp_id(box)
+        if not devid:
+            _LOGGER.warning("Cannot resolve OCPP charger for status query: %s",box)
+            return False
+        await self.hass.services.async_call("ocpp","trigger_custom_message",
+            {"devid":devid,"requested_message":"StatusNotification"},blocking=True)
+        return True
+
     def schedule(self,delay,fn):
         @callback
         def fire(_now):fn()
@@ -51,11 +82,17 @@ class ControlAdapter:
         for entity in self.entities:entity.refresh()
 
     async def start(self):
-        self.unsub.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,self.stop))
+        self.stop_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,self._stopping)
         if self.hass.is_running:await self.activate()
-        else:self.unsub.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,self._started))
+        else:self.start_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,self._started)
 
-    async def _started(self,_event):await self.activate()
+    async def _started(self,_event):
+        self.start_unsub=None # HA removes one-shot listeners before invocation.
+        await self.activate()
+
+    async def _stopping(self,_event):
+        self.stop_unsub=None
+        await self.stop()
 
     async def activate(self):
         if self.stopped:return
@@ -128,6 +165,9 @@ class ControlAdapter:
     async def stop(self,*_):
         if self.stopped:return
         self.stopped=True
+        for fn in (self.start_unsub,self.stop_unsub):
+            if fn:fn()
+        self.start_unsub=self.stop_unsub=None
         for fn in self.unsub:
             try:fn()
             except ValueError:pass

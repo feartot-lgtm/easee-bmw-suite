@@ -50,6 +50,7 @@ class Coordinator:
         self.store=Store(hass,1,ENERGY_STORE)
         self.entities=[]
         self.unsub=[]
+        self.start_unsub=None;self.stop_unsub=None
         self.source_unsub=None
         self.lock_unsub=None
         self.flush_cancel=None
@@ -75,8 +76,8 @@ class Coordinator:
         self.unsub.append(async_track_state_change_event(self.hass,self.critical_ids,self.critical))
         self.unsub.append(async_track_state_change_event(self.hass,self.lock_context_ids,self.lock_context))
         self.unsub.append(async_track_time_change(self.hass,self.midnight,hour=0,minute=0,second=0))
-        self.unsub.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,self.on_started))
-        self.unsub.append(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,self.stop))
+        self.start_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED,self.on_started)
+        self.stop_unsub=self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP,self._stopping)
         self._discover_locks()
         self.ingest()
         # Persist migration before exposing the new entities. Fail visibly on I/O error.
@@ -85,9 +86,16 @@ class Coordinator:
         if not self.storage_ok:
             raise OSError('Easee energy: initial ledger save failed')
 
+    async def _stopping(self,_event):
+        self.stop_unsub=None
+        await self.stop()
+
     async def stop(self,*_):
         if self.stopped:return
         self.stopped=True
+        for fn in (self.start_unsub,self.stop_unsub):
+            if fn:fn()
+        self.start_unsub=self.stop_unsub=None
         for cancel in (self.source_unsub,self.lock_unsub,self.flush_cancel,self.retry_cancel):
             if cancel:cancel()
         self.source_unsub=self.lock_unsub=self.flush_cancel=self.retry_cancel=None
@@ -239,6 +247,7 @@ class Coordinator:
 
     @callback
     def on_started(self,_event):
+        self.start_unsub=None
         if not self.stopped:
             self._discover_locks();self.ingest()
 

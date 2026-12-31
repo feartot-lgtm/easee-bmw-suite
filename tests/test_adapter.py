@@ -202,3 +202,20 @@ class Tests(unittest.IsolatedAsyncioTestCase):
   self.h.set('sensor.example_oben_energy_active_import_register',120.00,'kWh',extra='new')
   self.assertEqual(self.ticks,0)
 if __name__=='__main__':unittest.main(verbosity=2)
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+ async def test_one_shot_start_stop_no_double_unsubscribe(self):
+  h=FakeHA();h.fixture();listeners={}
+  def once(id,fn):
+   listeners[id]=fn
+   def remove():
+    if id not in listeners:raise AssertionError("HA listener double unsubscribe")
+    del listeners[id]
+   return remove
+  h.bus=NS(async_listen_once=once)
+  c=Coordinator(h);await c.start()
+  listeners.pop("started")(None)
+  await listeners.pop("stop")(None)
+  self.assertEqual(listeners,{})
+  self.assertTrue(c.stopped)
+  await c.stop()

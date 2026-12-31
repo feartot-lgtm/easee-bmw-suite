@@ -13,7 +13,7 @@ class ControlEntity(SensorEntity):
     _attr_name="Easee BMW Ladesteuerung"
     _attr_unique_id=DOMAIN+"_control"
     _attr_should_poll=False
-    _unrecorded_attributes=frozenset({"event_count","timer_count","write_count","command_count","timer_armed","last_plan","consumed_start_oben","consumed_start_unten","consumed_stop_oben","consumed_stop_unten","auth_cutoff"})
+    _unrecorded_attributes=frozenset({"event_count","timer_count","write_count","command_count","status_query_count","status_query_error_count","timer_armed","last_plan","consumed_start_oben","consumed_start_unten","consumed_stop_oben","consumed_stop_unten","auth_cutoff"})
     _attr_icon="mdi:ev-station"
     entity_id="sensor.easee_bmw_ladesteuerung"
     def __init__(self,bundle):

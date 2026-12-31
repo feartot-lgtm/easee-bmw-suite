@@ -59,7 +59,7 @@
       {%- set n.commands = dict(n.commands, **{k:['q',now_ms]}) -%}{%- set n.confirmed_commands = n.confirmed_commands+[k~':f'] -%}
     {%- elif c in ['w','s'] and now_ms-at >= ocpp_confirmation_timeout_seconds*1000 and nonactive and ctl == 'off' and av in known_switch_states -%}
       {%- set n.needs_fence = n.needs_fence+[k] -%}
-    {%- elif c in ['d','f'] and now_ms-at >= ocpp_confirmation_timeout_seconds*1000 and not closed and nonactive and ctl == 'off' and av in known_switch_states -%}
+    {%- elif c in ['d','f'] and k not in (retry_hold|default([])) and now_ms-at >= ocpp_confirmation_timeout_seconds*1000 and not closed and nonactive and ctl == 'off' and av in known_switch_states -%}
       {# Nur idempotentes AUS erneut senden; ein Timeout ist nie eine Bestätigung. #}
       {%- set n.retry_off = n.retry_off+[[k,c]] -%}
     {%- endif -%}
@@ -429,7 +429,7 @@
   {%- if closed and c=='-' -%}
     {%- set n.stop_requests=n.stop_requests|reject('eq',k)|list -%}
     {%- if n.manual_result_box==k and n.manual_result=='stopping' -%}{%- set n.manual_result='stopped' -%}{%- endif -%}
-  {%- elif n.cmd=='-' and (s in active_statuses or ctl=='on') and ctl in known_switch_states and (c not in ['x','y'] or now_ms-n.commands[k][1]>=ocpp_confirmation_timeout_seconds*1000) -%}
+  {%- elif n.cmd=='-' and (s in active_statuses or ctl=='on') and ctl in known_switch_states and (c not in ['x','y'] or (k not in (retry_hold|default([])) and now_ms-n.commands[k][1]>=ocpp_confirmation_timeout_seconds*1000)) -%}
     {%- set n.cmd=c if c in ['x','y'] else ('y' if c in ['d','f'] else 'x') -%}{%- set n.target=k -%}
   {%- elif n.cmd=='-' and s in nonactive_statuses and ctl=='off' and av in known_switch_states and c in ['-','w','s'] -%}
     {%- set n.cmd='f' if c in ['w','s'] else 'd' -%}{%- set n.target=k -%}

@@ -44,3 +44,46 @@ class MigrationGuard(unittest.IsolatedAsyncioTestCase):
         h=self.fixture();h.store.saved={"schema":1,"migrated":True,"state":parse(BASE)}
         c=ControlAdapter(h,{**DEFAULT_OPTIONS,"mode":"active","legacy_automation":"none"})
         await c.start();await c.core.task;self.assertTrue(c.view()["ready"]);await c.stop()
+
+    async def test_query_service_uses_actual_ocpp_id_after_entity_rename(self):
+        from unittest.mock import patch
+        from easee_bmw_suite import control_adapter as adapter
+        h=self.fixture();calls=[]
+        async def service(*args,**kw):calls.append((args,kw))
+        h.services=NS(async_call=service,has_service=lambda *a:True)
+        c=ControlAdapter(h,{**DEFAULT_OPTIONS,"mode":"active"})
+        await c.start();await c.core.task
+        with patch.object(adapter.er,"async_get",lambda h:NS(async_get=lambda id:NS(
+                platform="ocpp",unique_id="switch.ocpp.actual_upper.availability"))):
+            self.assertTrue(await c.query_status("oben"))
+        self.assertEqual(calls,[(("ocpp","trigger_custom_message",{
+            "devid":"actual_upper","requested_message":"StatusNotification"}),{"blocking":True})])
+        calls.clear()
+        h.services.has_service=lambda *a:False
+        self.assertFalse(await c.query_status("oben"));self.assertFalse(calls)
+        await c.stop()
+        self.assertFalse(await c.query_status("oben"))
+
+    async def test_query_named_entities_fallback(self):
+        h=self.fixture();c=ControlAdapter(h,{**DEFAULT_OPTIONS,"mode":"active",
+            "entity_map":{"switch.example_oben_availability":"switch.oben_availability",
+                          "sensor.example_oben_status_connector":"sensor.oben_status_connector"}})
+        self.assertEqual(c.ocpp_id("oben"),"oben")
+
+    async def test_ha_one_shot_lifecycle_unsubscribes_only_once(self):
+        h=self.fixture();h.is_running=False;listeners={}
+        def once(id,fn):
+            listeners[id]=fn
+            def remove():
+                if id not in listeners:raise AssertionError("HA listener double unsubscribe")
+                del listeners[id]
+            return remove
+        h.bus=NS(async_listen_once=once)
+        c=ControlAdapter(h,{**DEFAULT_OPTIONS,"mode":"active"});await c.start()
+        self.assertEqual(set(listeners),{"stop","started"})
+        # The real HA bus removes these BEFORE invoking callback.
+        await listeners.pop("started")(None);await c.core.task
+        self.assertTrue(c.view()["ready"])
+        await listeners.pop("stop")(None)
+        self.assertEqual(listeners,{});self.assertTrue(c.stopped)
+        await c.stop()

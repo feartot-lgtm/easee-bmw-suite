@@ -79,9 +79,10 @@ class Policy:
                  event_time=event.at,event_ts=int(event.at),ts=int(now))
         return ctx
 
-    def decide(self,states,memory,event,now):
+    def decide(self,states,memory,event,now,retry_hold=()):
         ctx=self.context(states,memory,event,now)
         ctx["button_scan"]=self.scan.render(ctx)
+        ctx["retry_hold"]=retry_hold
         d=self.decision.render(ctx)
         if not isinstance(d,dict):raise ValueError("Invalid decision")
         parse(d["memory"]);parse(d["commit"])
