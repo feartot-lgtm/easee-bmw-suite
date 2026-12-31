@@ -226,7 +226,7 @@ class Controller:
                 due.append(max(retry,hold) if max(retry,hold)>now else now+5)
             if c=="q" and is_closed:due.append(max(now+0.05,sent+5))
             if c=="q" and not is_closed and local_ok:due.append(now+5)
-            if c=="-" and p["stop_bits"] & (1 if b=="oben" else 2) and (local_ok or ctl=="on"):due.append(now+5)
+            if c=="-" and p["stop_bits"] & (1 if b=="oben" else 2) and (local_ok or ctl=="on" or (status in cfg["active_statuses"] and ctl in cfg["known_switch_states"])):due.append(now+5)
             if not positive_pending and c=="-" and b not in (p["selected_box"],p["manual_target"]) and local_ok and not is_closed:
                 due.append(max(now+0.05,p["last_off_"+b]+20,now+1))
         if p["selected_box"] in BOXES and (not busy or (phase=="m" and p["command_"+p["selected_box"]]=="-")):

@@ -1,4 +1,4 @@
-# Easee BMW Suite – V5.0.3
+# Easee BMW Suite – V5.0.4
 
 Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, lokales OCPP, BMW CarData und die ereignisgesteuerte Energiezuordnung zu Netz, PV und Hausbatterie.
 
@@ -12,6 +12,13 @@ Eine modulare Custom Integration für Home Assistant, zwei Easee-Wallboxen, loka
 - `migration.py`: einmaliges Kopieren der vorhandenen V2-Bilanz ohne Doppelimport oder Überschreiben des Altbestands.
 - `frontend/card.js` / `dashboards/`: Desktop und Mobil, Session/Ladedauer, Kabelzeit, SOC/Ziel, Energieanteile und Kosten, Verriegelung, Temperatur.
 - `settings.py` / `config_flow.py`: zentrale Standardwerte und UI-Optionen. Lokale Entitätszuordnung außerhalb des HACS-Verzeichnisses.
+
+## Änderungen in V5.0.4
+
+- **Laden beenden** hat Vorrang vor allen älteren Freigaben der gewählten Wallbox: laufende oder pausierte Transaktion stoppen, danach OCPP-Availability ausschalten. Die andere Wallbox darf weiterladen.
+- Neue persistente Stop-Sperre pro Wallbox (Diagnose `stop_latch_bits`): selbst nach bestätigt AUS und HA-Neustart erneut abschalten, falls eine verspätete OCPP-Meldung die alte Ladung reaktiviert. Erst eine neue authentifizierte manuelle Freigabe oder ein frischer Pilot-Anschlusswechsel mit anschließender regulärer Autorisierung kann die Sperre lösen.
+- Ein akzeptierter Stop-Auftrag läuft nicht ab, wenn die Wallbox vorübergehend offline ist. Bestätigung nur anhand lokaler OCPP-Zustände; keine neue periodische Abfrage oder Schreiben im stabilen Leerlauf. Bei dauerhaft nicht erreichbarer Hardware bleibt der Stop unbestätigt.
+- HACS-Update und HA-Neustart genügen; alter Steuerspeicher bleibt lesbar, historische Energiebilanz und Dashboards bleiben unverändert. Reale Gerätetests unter Last sind zusätzlich erforderlich.
 
 ## Änderungen in V5.0.3
 

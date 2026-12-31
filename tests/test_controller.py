@@ -278,6 +278,79 @@ class Cases(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(s.starts());self.assertFalse(s.c.view()["timer_armed"])
             await s.c.stop()
 
+    async def test_concurrent_same_millisecond_start_and_stop(self):
+        for b in BOXES:
+            for first,second in (("start","stop"),("stop","start")):
+                s=Sim();await s.start();s.physical[b]=True
+                s.c.request(b,first,"admin");s.c.request(b,second,"admin")
+                await s.wait();await s.advance(10)
+                self.assertEqual(s.starts(),[])
+                self.assertEqual(s.states(s.cfg["wallboxes"][b]["status"]),"Unavailable")
+                self.assertEqual(s.c.view()["stop_latch_bits"],1 if b=="oben" else 2)
+                self.assertFalse(s.c.view()["timer_armed"])
+                await s.c.stop()
+
+    async def test_late_start_after_confirmed_stop_and_restart(self):
+        for b in BOXES:
+            other=next(x for x in BOXES if x!=b)
+            bit=1 if b=="oben" else 2
+            s=Sim();await s.start();s.physical[b]=s.physical[other]=True
+            await s.request(other,"start");await s.advance(3)
+            await s.request(b,"start");await s.advance(3)
+            self.assertEqual(s.starts(),[other,b])
+            await s.request(b,"stop");await s.advance(7)
+            self.assertEqual(s.states(s.cfg["wallboxes"][b]["status"]),"Unavailable")
+            self.assertEqual(s.c.view()["stop_bits"],0)
+            self.assertEqual(s.c.view()["stop_latch_bits"],bit)
+            before=(len(s.log),s.c.view()["write_count"])
+            await s.advance(120)
+            self.assertEqual((len(s.log),s.c.view()["write_count"]),before)
+            self.assertFalse(s.c.view()["timer_armed"])
+            self.assertEqual(s.states(s.cfg["wallboxes"][other]["status"]),"Charging")
+            n=Sim();n.t=s.t+1;n.states=deepcopy(s.states);n.c.restore(s.saved)
+            await s.c.stop();await n.start()
+            for status in ("Charging","SuspendedEV","SuspendedEVSE"):
+                n.box(b,status=status,availability="on",control="on")
+                await n.wait();await n.advance(7)
+                self.assertEqual(n.states(n.cfg["wallboxes"][b]["status"]),"Unavailable")
+                self.assertEqual(n.c.view()["stop_bits"],0)
+                self.assertEqual(n.c.view()["stop_latch_bits"],bit)
+                self.assertFalse(n.c.view()["timer_armed"])
+                self.assertEqual(n.states(n.cfg["wallboxes"][other]["status"]),"Charging")
+                self.assertTrue(all(x==b and c in ("x","y","d","f") for x,c in n.log))
+            n.physical[b]=True
+            await n.request(b,"start");await n.advance(3)
+            self.assertEqual(n.starts(),[b])
+            self.assertEqual(n.c.view()["stop_latch_bits"],0)
+            await n.c.stop()
+
+    async def test_latched_stop_allows_fresh_connection(self):
+        for b in BOXES:
+            s=Sim();await s.start();await s.arrive(b)
+            await s.request(b,"stop");await s.advance(7)
+            self.assertEqual(s.c.view()["stop_latch_bits"],1 if b=="oben" else 2)
+            self.assertEqual(s.starts(),[b])
+            s.box(b,pilot="a");s.global_(bmw_cable="off")
+            await s.wait();await s.arrive(b)
+            self.assertEqual(s.starts(),[b,b])
+            self.assertEqual(s.c.view()["stop_latch_bits"],0)
+            await s.c.stop()
+
+    async def test_stop_persists_while_offline(self):
+        for b in BOXES:
+            s=Sim();await s.start()
+            s.box(b,status="unavailable",availability="unavailable",control="unavailable",online="off",pilot="unavailable")
+            s.global_(bmw_cable="unknown",bmw_tracker="unknown")
+            await s.wait();await s.request(b,"stop");await s.advance(150)
+            self.assertEqual(s.c.view()["stop_bits"],1 if b=="oben" else 2)
+            self.assertFalse(s.c.view()["timer_armed"])
+            s.box(b,status="Charging",availability="on",control="on")
+            await s.wait();await s.advance(7)
+            self.assertEqual(s.states(s.cfg["wallboxes"][b]["status"]),"Unavailable")
+            self.assertFalse(s.c.view()["timer_armed"])
+            self.assertEqual(s.c.view()["stop_bits"],0)
+            await s.c.stop()
+
     async def test_lost_explicit_stop_is_retried(self):
         for b in BOXES:
             s=Sim();await s.start();s.physical[b]=True

@@ -16,22 +16,23 @@ FIELDS = ("version","bmw_event","pilot_oben_event","pilot_unten_event","selected
           "phase","phase_deadline","replug_deadline","last_attempt","last_off_oben","last_off_unten",
           "blocked_bits","command_oben","command_at_oben","command_unten","command_at_unten",
           "manual_target","manual_pressed_ms","auth_cutoff","consumed_start_oben","consumed_start_unten",
-          "consumed_stop_oben","consumed_stop_unten","stop_bits","manual_result","manual_result_box")
-NUM = (1,2,3,6,7,8,9,10,11,13,15,17,18,19,20,21,22,23)
-BASE = "v46|0|0|0|none|i|0|0|0|0|0|0|-|0|-|0|none|0|0|0|0|0|0|0|idle|none"
+          "consumed_stop_oben","consumed_stop_unten","stop_bits","manual_result","manual_result_box","stop_latch_bits")
+NUM = (1,2,3,6,7,8,9,10,11,13,15,17,18,19,20,21,22,23,26)
+BASE = "v46|0|0|0|none|i|0|0|0|0|0|0|-|0|-|0|none|0|0|0|0|0|0|0|idle|none|0"
 
 def parse(value):
     p = value.split("|")
-    if len(p)!=26 or p[0]!="v46" or p[4] not in ("oben","unten","none") or p[5] not in "iwpvsagmtj" or len(p[5])!=1 or ((p[4]=="none")!=(p[5]=="i")) or p[12] not in ("-","w","s","d","x","y","f","q") or p[14] not in ("-","w","s","d","x","y","f","q") or p[16] not in ("none","oben","unten") or p[25] not in ("none","oben","unten"):
+    if len(p)==26: p.append("0")  # V5.0.3 and legacy persisted state
+    if len(p)!=27 or p[0]!="v46" or p[4] not in ("oben","unten","none") or p[5] not in "iwpvsagmtj" or len(p[5])!=1 or ((p[4]=="none")!=(p[5]=="i")) or p[12] not in ("-","w","s","d","x","y","f","q") or p[14] not in ("-","w","s","d","x","y","f","q") or p[16] not in ("none","oben","unten") or p[25] not in ("none","oben","unten"):
         raise ValueError("Invalid control state")
     for i in NUM:
         p[i]=int(p[i])
         if p[i]<0: raise ValueError("Negative timestamp")
-    if p[11]>3 or p[23]>3: raise ValueError("Invalid stop flags")
+    if p[11]>3 or p[23]>3 or p[26]>3: raise ValueError("Invalid stop flags")
     return dict(zip(FIELDS,p))
 
 def encode(data):
-    value="|".join(str(data[k]) for k in FIELDS)
+    value="|".join(str(data.get(k,0) if k=="stop_latch_bits" else data[k]) for k in FIELDS)
     parse(value)
     return value
 

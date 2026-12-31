@@ -1,4 +1,4 @@
-{%- set p = states(memory).split('|') -%} {%- set valid = p|length == 26 and p[0] in ['v44','v46'] and p[11] in ['0','1','2','3'] and
+{%- set p = states(memory).split('|') -%} {%- set valid = p|length in [26,27] and (p|length==26 or p[26] in ['0','1','2','3']) and p[0] in ['v44','v46'] and p[11] in ['0','1','2','3'] and
     p[4] in ['none','oben','unten'] and p[5] in ['i','w','p','v','s','a','g','m','t','j']
     and ((p[4] == 'none') == (p[5] == 'i')) and p[12] in ['-','w','s','d','x','y','f','q'] and p[14] in ['-','w','s','d','x','y','f','q'] and p[16] in ['none','oben','unten'] and p[23] in ['0','1','2','3'] -%}
 {%- set ok = valid and p[0]=='v46' and source != 'reset' -%} {%- set n = namespace(
@@ -22,8 +22,12 @@
     auth_cutoff=p[18]|int(0) if ok else ((as_timestamp(now())*1000)|int(0) if valid or source=='reset' else 0),
     consumed_buttons=[p[19]|int(0),p[20]|int(0),p[21]|int(0),p[22]|int(0)] if valid else [0,0,0,0],
     stop_requests=(['oben'] if valid and p[23]|int(0)%2==1 else []) + (['unten'] if valid and p[23]|int(0)//2==1 else []),
+    stop_latches=(['oben'] if valid and p|length==27 and p[26]|int(0)%2==1 else []) + (['unten'] if valid and p|length==27 and p[26]|int(0)//2==1 else []),
     manual_result=p[24] if valid else 'idle', manual_result_box=p[25] if valid else 'none',
     notice='', notice_box='none', cmd='-', target='none', dispatch_kind='', prior_retry=0) -%}
+{%- for k in n.stop_requests -%}
+  {%- if k not in n.stop_latches -%}{%- set n.stop_latches=n.stop_latches+[k] -%}{%- endif -%}
+{%- endfor -%}
 {%- set home_ok = is_state(bmw_tracker, 'home') -%} {%- set cable = states(bmw_cable) -%} {%- set location = states(bmw_tracker) -%} {# Ein Cloud-Ausfall blockiert einen neuen Start, verwirft aber keine laufende Karenz. #} {%- set hold_home = home_ok or location in unknown_states -%} {%- set replug_bmw_ok = home_ok and
     cable in ['on','off'] -%}
 {%- set up = states(wallboxes.oben.pilot)|lower -%} {%- set lo = states(wallboxes.unten.pilot)|lower -%} {%- set cloud_ok = is_state(wallboxes.oben.online, 'on') and
@@ -67,14 +71,13 @@
 {%- endfor -%} {# B. Taster aus LIVE-Zuständen lesen: auch bei verspätetem/verworfenen Trigger.
       Restore nach Start ist nie eine neue Freigabe. Stop hat immer Vorrang. #}
 {%- set newpress = namespace(start=[],stop=[]) -%} {%- if source == 'reset' or (valid and p[0]=='v44') -%}
-  {%- set n.consumed_buttons = button_scan.seen -%}
+  {%- set n.consumed_buttons = [[n.consumed_buttons[0],button_scan.seen[0]]|max, [n.consumed_buttons[1],button_scan.seen[1]]|max,
+       [n.consumed_buttons[2],button_scan.seen[2]]|max, [n.consumed_buttons[3],button_scan.seen[3]]|max] -%}
   {%- if valid and p[16] != 'none' -%}{%- set n.manual_result='restart' -%}{%- set n.manual_result_box=p[16] -%}{%- endif -%}
 {%- else -%}
   {%- for ev in button_scan.valid -%}
     {%- if ev.stamp > n.consumed_buttons[ev.index] and (valid or source == ev.typ~'_'~ev.box or (ev.typ=='start' and source=='manual_'~ev.box)) -%}
-      {%- if ev.typ=='stop' and ts-ev.stamp/1000>manual_request_timeout_seconds -%}
-        {%- set n.notice='timeout' -%}{%- set n.notice_box=ev.box -%}{%- set n.manual_result='timeout' -%}{%- set n.manual_result_box=ev.box -%}
-      {%- elif ev.typ=='stop' -%}{%- set newpress.stop=newpress.stop+[ev] -%}
+      {%- if ev.typ=='stop' -%}{%- set newpress.stop=newpress.stop+[ev] -%}
       {%- else -%}{%- set newpress.start=newpress.start+[ev] -%}{%- endif -%}
     {%- endif -%}
   {%- endfor -%}
@@ -83,6 +86,7 @@
   {%- if newpress.stop|length > 0 -%}
     {%- for ev in newpress.stop -%}
       {%- if ev.box not in n.stop_requests -%}{%- set n.stop_requests=n.stop_requests+[ev.box] -%}{%- endif -%}
+      {%- if ev.box not in n.stop_latches -%}{%- set n.stop_latches=n.stop_latches+[ev.box] -%}{%- endif -%}
       {%- if ev.box=='oben' -%}{%- set n.blocked_oben=true -%}{%- else -%}{%- set n.blocked_unten=true -%}{%- endif -%}
     {%- endfor -%}
     {%- if n.manual_target in n.stop_requests -%}
@@ -116,11 +120,18 @@
             event_time >= as_timestamp(states[w.enabled].last_changed,0))
        and (not is_state(w.availability,'off') or
             event_time >= as_timestamp(states[w.availability].last_changed,0)) -%}
+    {%- set stop_index=2 if k=='oben' else 3 -%}
+    {%- if k in n.stop_latches and k not in n.stop_requests and n.commands[k][0]=='-' and
+          old_s|lower in disconnected_pilot and new_s|lower in connected_pilot and
+          event_time*1000>n.consumed_buttons[stop_index] and event_time*1000>n.auth_cutoff and
+          states(w.pilot)|lower==new_s|lower and event_time==as_timestamp(states[w.pilot].last_changed,0) -%}
+      {%- set n.stop_latches=n.stop_latches|reject('eq',k)|list -%}
+    {%- endif -%}
     {%- if k == 'oben' -%}{%- set n.blocked_oben = false -%}
     {%- else -%}{%- set n.blocked_unten = false -%}{%- endif -%}
   {%- endif -%}
 {%- endif -%}
-{%- for k in n.stop_requests -%}
+{%- for k in n.stop_latches -%}
   {%- if k=='oben' -%}{%- set n.blocked_oben=true -%}{%- else -%}{%- set n.blocked_unten=true -%}{%- endif -%}
 {%- endfor -%}
 {# 1. Frische, echte Zustandswechsel speichern; Restore oder unknown -> on zählt nicht. #} {%- if source == 'bmw' -%}
@@ -171,6 +182,11 @@
     {%- set n.commands=dict(n.commands, **{k:['-',0]}) -%}
     {%- set n.retry_off=n.retry_off|rejectattr('0','eq',k)|list -%}
     {%- set n.stop_requests=n.stop_requests|reject('eq',k)|list -%}
+    {%- set n.stop_latches=n.stop_latches|reject('eq',k)|list -%}
+  {%- endif -%}
+  {%- if active and n.commands[k][0]=='-' and k not in n.stop_requests and
+       ts<=deadline and n.manual_pressed_ms>n.consumed_buttons[stop_index] -%}
+    {%- set n.stop_latches=n.stop_latches|reject('eq',k)|list -%}
   {%- endif -%}
   {%- if active and not k in n.stop_requests and states(w.status) in active_statuses and is_state(w.control,'on') and (ts<=deadline or (n.selected_box==k and n.phase=='t')) -%}
     {%- if n.selected_box==k and n.phase=='t' and states(w.status) in active_statuses and is_state(w.control,'on') -%}
@@ -197,6 +213,18 @@
     {%- set n.manual_result='waiting_plug' -%}
   {%- endif -%}
 {%- endif -%}
+{# A confirmed explicit stop remains a per-connector latch until a fresh
+   connection or a later authenticated manual start. Late positive ACKs
+   cannot silently restart the old session, even after restart/quarantine. #}
+{%- for k in n.stop_latches -%}
+  {%- set w=wallboxes[k] -%}
+  {%- set s=states(w.status) -%}{%- set av=states(w.availability) -%}{%- set ctl=states(w.control) -%}
+  {%- if k not in n.stop_requests and (s in active_statuses or ctl=='on' or
+        (s in nonactive_statuses and (av=='on' or s!='Unavailable') and av in known_switch_states and ctl=='off')) -%}
+    {%- set n.stop_requests=n.stop_requests+[k] -%}
+    {%- set n.manual_result='stopping' -%}{%- set n.manual_result_box=k -%}
+  {%- endif -%}
+{%- endfor -%}
 {%- set busy_cmd = n.commands.oben[0]!='-' or n.commands.unten[0]!='-' -%}
 {# 1b. Externes Ausschalten hat Vorrang vor Replug und Wake-Retry.
       Nur bei bestehender eigener Bindung auswerten: Im Ruhezustand
@@ -464,7 +492,7 @@
   {%- endif -%}
 {%- endif -%} {%- if n.wake in wallboxes and n.cmd!='w' and n.phase in ['w','m'] -%}{%- set n.last_attempt=n.prior_retry -%}{%- endif -%} {%- if n.manual_target in wallboxes and ((n.cmd=='f' and n.target==n.manual_target) or n.commands[n.manual_target][0]!='-') and n.manual_result not in ['started','already'] -%}
   {%- set n.manual_result='waiting_ocpp' -%}
-{%- endif -%} {%- set bits=(n.blocked_oben|int(0))+2*(n.blocked_unten|int(0)) -%} {%- set sb=('oben' in n.stop_requests)|int(0)+2*(('unten' in n.stop_requests)|int(0)) -%} {%- set core=['v46',n.bmw_event,n.pilot_oben_event,n.pilot_unten_event,n.selected_box,n.phase,n.phase_deadline,n.replug_deadline,n.last_attempt,n.last_off_oben,n.last_off_unten,bits] -%} {%- set extra=[n.commands.oben[0],n.commands.oben[1],n.commands.unten[0],n.commands.unten[1],n.manual_target,n.manual_pressed_ms,n.auth_cutoff]+n.consumed_buttons+[sb,n.manual_result,n.manual_result_box] -%} {%- set commit=namespace(core=core,extra=extra) -%} {%- set snap=namespace(ids=[],times=[]) -%} {%- if n.cmd!='-' and n.target in wallboxes -%}
+{%- endif -%} {%- set bits=(n.blocked_oben|int(0))+2*(n.blocked_unten|int(0)) -%} {%- set sb=('oben' in n.stop_requests)|int(0)+2*(('unten' in n.stop_requests)|int(0)) -%} {%- set latch_bits=('oben' in n.stop_latches)|int(0)+2*(('unten' in n.stop_latches)|int(0)) -%} {%- set core=['v46',n.bmw_event,n.pilot_oben_event,n.pilot_unten_event,n.selected_box,n.phase,n.phase_deadline,n.replug_deadline,n.last_attempt,n.last_off_oben,n.last_off_unten,bits] -%} {%- set extra=[n.commands.oben[0],n.commands.oben[1],n.commands.unten[0],n.commands.unten[1],n.manual_target,n.manual_pressed_ms,n.auth_cutoff]+n.consumed_buttons+[sb,n.manual_result,n.manual_result_box,latch_bits] -%} {%- set commit=namespace(core=core,extra=extra) -%} {%- set snap=namespace(ids=[],times=[]) -%} {%- if n.cmd!='-' and n.target in wallboxes -%}
   {%- set w=wallboxes[n.target] -%}
   {%- set snap.ids=[w.status,w.availability,w.control] -%}
   {%- if n.cmd=='s' and n.dispatch_kind!='manual' -%}{%- set snap.ids=snap.ids+[w.enabled] -%}{%- endif -%}
@@ -483,7 +511,7 @@
   {%- endif -%}
   {%- set cc=dict(n.commands, **{n.target:[n.cmd,now_ms]}) -%}
   {%- set commit.extra=[cc.oben[0],cc.oben[1],cc.unten[0],cc.unten[1]]+extra[4:6]+[now_ms if n.cmd=='s' else n.auth_cutoff]+extra[7:12]+[
-     'start_pending' if n.cmd=='s' and n.dispatch_kind=='manual' else n.manual_result,n.manual_result_box] -%}
+     'start_pending' if n.cmd=='s' and n.dispatch_kind=='manual' else n.manual_result,n.manual_result_box,latch_bits] -%}
 {%- endif -%} {{ dict(memory=(core+extra)|join('|'),commit=(commit.core+commit.extra)|join('|'),
         cmd=n.cmd,target=n.target,kind=n.dispatch_kind,deadline=n.replug_deadline if n.dispatch_kind=='replug' else ([n.phase_deadline,n.bmw_event+initial_match_seconds]|min if n.cmd=='s' and n.dispatch_kind=='initial' else n.phase_deadline),
         snapshot_ids=snap.ids,snapshot_times=snap.times,
